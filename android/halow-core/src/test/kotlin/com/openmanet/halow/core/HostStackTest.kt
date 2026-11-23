@@ -230,6 +230,45 @@ class HostStackTest {
         assertTrue(got.isEmpty())
     }
 
+    private fun igmp(r: Rig) = r.ipFrames(Inet.PROTO_IGMP)
+
+    @Test
+    fun `joining a group announces it with IGMP once there is an address, answers queries, and leaves`() {
+        val r = Rig(us)
+        val sa = Inet.ip(Cot.SA_GROUP)
+        r.host.joinGroup(sa) // before there is an address: nothing to say yet
+        r.host.tick()
+        assertTrue(igmp(r).isEmpty())
+
+        r.host.configureStatic(myIp, 16, routerIp)
+        r.now = 600; r.host.tick()
+        r.now = 2000; r.host.tick()
+        val reports = igmp(r)
+        assertEquals(2, reports.size) // the unsolicited report is repeated once
+        val f = reports.first()
+        assertContentEquals(hex("01005e020301"), f.copyOfRange(0, 6)) // to the group itself
+        assertEquals(0x46, f[14].toInt()) // IHL 6: the Router Alert option is there
+        assertEquals(1, f[22].toInt()) // TTL 1
+        assertEquals(0, Inet.checksum(f, 14, 24))
+        val m = f.copyOfRange(14 + 24, f.size)
+        assertEquals(0x16, m[0].toInt()); assertEquals(sa, Inet.i32(m, 4)); assertEquals(0, Inet.checksum(m, 0, 8))
+
+        // a general query from the router is answered within its maximum response time
+        r.sent.clear()
+        val q = ByteArray(8).also { it[0] = 0x11; it[1] = 100 }.also { Inet.put16(it, 2, Inet.checksum(it, 0, 8)) }
+        r.host.onEthernet(Inet.ethernet(hex("01005e000001"), router, Inet.ETH_IPV4, Inet.ipv4(routerIp, Inet.ALL_HOSTS, Inet.PROTO_IGMP, 1, 9, q, Inet.ROUTER_ALERT)))
+        r.now += 10_001; r.host.tick()
+        assertEquals(1, igmp(r).size)
+
+        // leaving tells the routers
+        r.sent.clear()
+        r.host.leaveGroup(sa)
+        val leave = igmp(r).single()
+        assertContentEquals(hex("01005e000002"), leave.copyOfRange(0, 6))
+        assertEquals(0x17, leave[14 + 24].toInt())
+        assertEquals(sa, Inet.i32(leave, 14 + 24 + 4))
+    }
+
     @Test
     fun `corrupt or fragmented packets are dropped`() {
         val r = Rig(us)

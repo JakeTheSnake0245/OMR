@@ -62,17 +62,27 @@ object Inet {
         return f
     }
 
-    /** An IPv4 packet with a 20 byte header, Don't Fragment set. */
-    fun ipv4(src: Int, dst: Int, protocol: Int, ttl: Int, id: Int, payload: ByteArray): ByteArray {
-        val p = ByteArray(IPV4_HLEN + payload.size)
-        p[0] = 0x45
+    /** An IPv4 packet, Don't Fragment set; [options] (a multiple of four bytes) go behind the 20 byte header. */
+    fun ipv4(src: Int, dst: Int, protocol: Int, ttl: Int, id: Int, payload: ByteArray, options: ByteArray = ByteArray(0)): ByteArray {
+        require(options.size % 4 == 0 && options.size <= 40) { "bad IP options" }
+        val hlen = IPV4_HLEN + options.size
+        val p = ByteArray(hlen + payload.size)
+        p[0] = (0x40 or (hlen / 4)).toByte()
         put16(p, 2, p.size); put16(p, 4, id); put16(p, 6, 0x4000)
         p[8] = ttl.toByte(); p[9] = protocol.toByte()
         put32(p, 12, src); put32(p, 16, dst)
-        put16(p, 10, checksum(p, 0, IPV4_HLEN))
-        payload.copyInto(p, IPV4_HLEN)
+        options.copyInto(p, IPV4_HLEN)
+        put16(p, 10, checksum(p, 0, hlen))
+        payload.copyInto(p, hlen)
         return p
     }
+
+    const val PROTO_IGMP = 2
+    val ALL_HOSTS = ip("224.0.0.1")
+    val ALL_ROUTERS = ip("224.0.0.2")
+
+    /** The Router Alert option IGMP messages carry (RFC 2113). */
+    val ROUTER_ALERT = byteArrayOf(0x94.toByte(), 0x04, 0x00, 0x00)
 
     /** A UDP datagram including its checksum over the IPv4 pseudo header. */
     fun udp(src: Int, dst: Int, srcPort: Int, dstPort: Int, payload: ByteArray): ByteArray {

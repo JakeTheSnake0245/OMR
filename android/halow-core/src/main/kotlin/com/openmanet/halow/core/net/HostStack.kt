@@ -60,6 +60,7 @@ class HostStack(
     private val listeners = HashMap<Int, (Udp) -> Unit>()
     private val groups = HashSet<Int>()
     private val pings = HashMap<Int, PendingPing>() // key: id shl 16 or seq
+    private val igmpQueue = ArrayList<Pair<Int, Long>>() // (group, when to report)
     private var ipId = random.nextInt(0x10000)
     private var pingSeq = 0
 
@@ -96,6 +97,7 @@ class HostStack(
         if (changed) {
             // tell the neighbourhood who has the address (gratuitous ARP), which also refreshes bridges' tables
             sendArp(1, Inet.BROADCAST_MAC, ByteArray(6), address, address)
+            groups.forEach { scheduleReports(it) } // groups joined before there was an address
         }
         onConfigured?.invoke(text)
     }
@@ -104,9 +106,27 @@ class HostStack(
         ip = 0; prefixLength = 0; gateway = 0; dns = 0
     }
 
-    @Synchronized fun joinGroup(group: Int) { groups += group }
+    /** Joins a multicast group: frames for it are delivered, and (once we have an address) IGMP announces it. */
+    @Synchronized
+    fun joinGroup(group: Int) {
+        if (groups.add(group)) scheduleReports(group)
+    }
 
-    @Synchronized fun leaveGroup(group: Int) { groups -= group }
+    @Synchronized
+    fun leaveGroup(group: Int) {
+        if (groups.remove(group)) {
+            igmpQueue.removeAll { it.first == group }
+            sendIgmp(IGMP_LEAVE, group)
+        }
+    }
+
+    /** IGMPv2 (RFC 2236): an unsolicited report now-ish and once more a second later, as hosts do on joining. */
+    private fun scheduleReports(group: Int) {
+        if (ip == 0) return
+        val now = nowMs()
+        igmpQueue += group to now + random.nextInt(500)
+        igmpQueue += group to now + 1000 + random.nextInt(500)
+    }
 
     @Synchronized fun listen(port: Int, handler: (Udp) -> Unit) { listeners[port] = handler }
 
@@ -138,6 +158,11 @@ class HostStack(
             }
             DhcpState.OFF -> Unit
         }
+        val due = igmpQueue.iterator()
+        while (due.hasNext()) {
+            val (group, at) = due.next()
+            if (at <= now) { due.remove(); if (group in groups) sendIgmp(IGMP_REPORT, group) }
+        }
         arp.values.removeAll { it.expiresMs <= now }
         queued.removeAll { (it.deadlineMs <= now).also { dead -> if (dead) count("tx.arp.timeout") } }
         val it = pings.iterator()
@@ -156,7 +181,7 @@ class HostStack(
         when (Inet.u16(f, 12)) {
             Inet.ETH_ARP -> onArp(f)
             Inet.ETH_IPV4 -> onIpv4(f)
-            else -> count("rx.other")
+            else -> count("rx.ethertype.%04x".format(Inet.u16(f, 12)))
         }
     }
 
@@ -189,7 +214,7 @@ class HostStack(
         val src = Inet.i32(f, o + 12)
         val dst = Inet.i32(f, o + 16)
         val forUs = (ip != 0 && dst == ip) || dst == Inet.LIMITED_BROADCAST || (ip != 0 && dst == subnetBroadcast()) ||
-            (Inet.isMulticast(dst) && dst in groups)
+            (Inet.isMulticast(dst) && (dst in groups || dst == Inet.ALL_HOSTS))
         // a DHCP reply can reach us before we have an address: it is addressed to our hardware address
         val payload = f.copyOfRange(o + ihl, o + total)
         if (!forUs && !(ip == 0 && proto == Inet.PROTO_UDP)) { count("rx.ip.notforus"); return }
@@ -198,8 +223,35 @@ class HostStack(
         when (proto) {
             Inet.PROTO_ICMP -> onIcmp(src, dst, payload)
             Inet.PROTO_UDP -> onUdp(src, dst, payload)
+            Inet.PROTO_IGMP -> onIgmp(payload)
             else -> count("rx.ip.proto.${proto}")
         }
+    }
+
+    /** A membership query makes us report the groups it asks about, after a random delay so hosts do not collide. */
+    private fun onIgmp(p: ByteArray) {
+        if (p.size < 8 || Inet.checksum(p, 0, 8) != 0) { count("rx.igmp.bad"); return }
+        if (Inet.u8(p, 0) != IGMP_QUERY) { count("rx.igmp.other"); return }
+        count("rx.igmp.query")
+        val group = Inet.i32(p, 4)
+        val maxMs = (if (Inet.u8(p, 1) == 0) 100 else Inet.u8(p, 1)) * 100L // tenths of a second; 0 is IGMPv1's 10 s
+        val now = nowMs()
+        for (g in if (group == 0) groups.toList() else listOf(group).filter { it in groups }) {
+            val at = now + (random.nextDouble() * maxMs).toLong()
+            igmpQueue.removeAll { it.first == g && it.second > at }
+            igmpQueue += g to at
+        }
+    }
+
+    private fun sendIgmp(type: Int, group: Int) {
+        if (ip == 0) return
+        val m = ByteArray(8)
+        m[0] = type.toByte()
+        Inet.put32(m, 4, group)
+        Inet.put16(m, 2, Inet.checksum(m, 0, 8))
+        val dst = if (type == IGMP_LEAVE) Inet.ALL_ROUTERS else group
+        emit(Inet.multicastMac(dst), Inet.ipv4(ip, dst, Inet.PROTO_IGMP, 1, nextIpId(), m, Inet.ROUTER_ALERT))
+        count("tx.igmp.${if (type == IGMP_REPORT) "report" else "leave"}")
     }
 
     private fun onIcmp(src: Int, dst: Int, p: ByteArray) {
@@ -438,6 +490,9 @@ class HostStack(
         const val DHCP_SERVER_PORT = 67
         const val DHCP_CLIENT_PORT = 68
         private const val DHCP_COOKIE = 0x63825363
+        private const val IGMP_QUERY = 0x11
+        private const val IGMP_REPORT = 0x16 // IGMPv2 membership report
+        private const val IGMP_LEAVE = 0x17
         private const val DHCP_RETRY_START_MS = 3_000L
         private const val DHCP_RETRY_MAX_MS = 12_000L
         private const val ARP_TTL_MS = 120_000L
