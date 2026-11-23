@@ -12,6 +12,7 @@ import com.openmanet.halow.core.mesh.WpasBridgeServer
 import com.openmanet.halow.core.net.Cot
 import com.openmanet.halow.core.net.HostStack
 import com.openmanet.halow.core.net.Inet
+import com.openmanet.halow.core.net.TakGateway
 import com.openmanet.halow.core.profile.Addressing
 import com.openmanet.halow.core.profile.MeshProfile
 import com.openmanet.halow.core.profile.WpaConfig
@@ -94,6 +95,7 @@ object MeshController {
     val egress = Channel<ByteArray>(512, BufferOverflow.DROP_OLDEST)
     var addressingStarted = false
     val saSeen = HashSet<String>()
+    @Volatile var gateway: TakGateway? = null
 
     /**
      * Data frames from the radio. They arrive on the thread that holds the radio's queue lock, and
@@ -175,8 +177,12 @@ object MeshController {
     node.ethernetSink = host::onEthernet
     host.ipSink = { packet -> packetSink?.invoke(packet) }
     val r = Run(profile, vif, node, host, socket, conf)
-    host.joinGroup(Inet.ip(Cot.SA_GROUP))
-    host.listen(Cot.SA_PORT) { onSa(r, it) }
+    Cot.DEFAULT_GROUPS.forEach { host.joinGroup(Inet.ip(it)) }
+    host.listen(Cot.SA_PORT) {
+      onSa(r, it)
+      r.gateway?.fromMesh(it.payload)
+    }
+    host.listen(Cot.CHAT_PORT) { r.gateway?.fromMesh(it.payload) }
     (profile.addressing as? Addressing.Static)?.let {
       host.configureStatic(Inet.ip(it.address), it.prefixLength, it.gateway?.let(Inet::ip) ?: 0)
     }
@@ -197,6 +203,7 @@ object MeshController {
       return "Cannot write the supplicant configuration: ${e.message}"
     }
     run = r
+    startGateway(r)
     hw.commands?.onDataFrame = vif::onRx
     _state.value = State(Phase.STARTING, profile.name, "starting wpa_supplicant")
     HaLowLog.line("mesh: starting '${profile.name}' (${resolved.channel})")
@@ -207,10 +214,31 @@ object MeshController {
     return null
   }
 
+  /**
+   * TAK's multicast groups cannot reach a TAK client on the phone through the VPN (its interface has
+   * no multicast), so a loopback gateway relays them; see [TakGateway].
+   */
+  private fun startGateway(r: Run) {
+    val gateway =
+        TakGateway(
+            toMesh = { group, port, payload ->
+              r.commands.trySend { r.host.sendUdp(Inet.ip(group), port, port, payload) }
+            },
+            log = HaLowLog::line,
+        )
+    val err = gateway.start()
+    if (err != null) {
+      HaLowLog.line("mesh: $err")
+      return
+    }
+    r.gateway = gateway
+  }
+
   fun stop() {
     val r = synchronized(this) { run } ?: return
     r.stopping = true
     HaLowLog.line("mesh: stopping")
+    r.gateway?.close()
     r.process?.destroy()
     runCatching { r.socket.close() }
     runCatching { r.vif.leave() }
@@ -390,7 +418,12 @@ object MeshController {
               if (up) Phase.RUNNING else Phase.STARTING,
               r.profile.name,
               if (up) "beaconing" else "waiting for the supplicant to join the mesh",
-              r.vif.stats.toString() + " " + r.node.describe() + " " + r.host.describe(),
+              r.vif.stats.toString() +
+                  " " +
+                  r.node.describe() +
+                  " " +
+                  r.host.describe() +
+                  (r.gateway?.let { " " + it.describe() } ?: ""),
               r.peers.sorted(),
               address = r.host.ip.takeIf { it != 0 }?.let(Inet::ipString),
               prefixLength = r.host.prefixLength,
@@ -401,6 +434,7 @@ object MeshController {
   private fun fail(r: Run, why: String) {
     HaLowLog.line("mesh: FAILED — $why")
     r.stopping = true
+    r.gateway?.close()
     runCatching { r.socket.close() }
     runCatching { r.vif.leave() }
     r.process?.destroy()

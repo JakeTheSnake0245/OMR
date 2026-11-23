@@ -12,6 +12,13 @@ object Cot {
     const val SA_GROUP = "239.2.3.1"
     const val SA_PORT = 6969
 
+    /** TAK's default chat group (224.10.10.1:17012). */
+    const val CHAT_GROUP = "224.10.10.1"
+    const val CHAT_PORT = 17012
+
+    /** The multicast groups ATAK uses out of the box; the phone joins them on the mesh for its apps. */
+    val DEFAULT_GROUPS = listOf(SA_GROUP, CHAT_GROUP)
+
     class Event(val uid: String, val type: String, val callsign: String?, val lat: Double?, val lon: Double?)
 
     private val EVENT = Regex("<event\\b[^>]*>")
