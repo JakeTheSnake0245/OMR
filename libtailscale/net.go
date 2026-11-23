@@ -313,7 +313,7 @@ func (b *backend) updateTUN(rcfg *router.Config, dcfg *dns.OSConfig) (err error)
 	}
 	b.logger.Logf("updateTUN: created TUN device")
 
-	b.devices.add(tunDev)
+	b.devices.Add(tunDev)
 	b.logger.Logf("updateTUN: added TUN device")
 
 	if b.devices.Up() {
