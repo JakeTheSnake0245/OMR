@@ -667,6 +667,30 @@ open class UninitializedApp : Application() {
     }
   }
 
+  /**
+   * OpenRoute: brings up the VPN interface for the LongWave mesh alone, without asking the tailnet
+   * to connect (no login, no internet needed). The mesh reaches the phone's apps only through the
+   * VPN interface, so this is what keeps TAK working between the phones with no tailnet at all.
+   */
+  fun startMeshVPN() {
+    val intent =
+        Intent(this, IPNService::class.java).apply { action = IPNService.ACTION_START_MESH_VPN }
+    val pendingIntent =
+        PendingIntent.getForegroundService(
+            this,
+            1,
+            intent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+    try {
+      pendingIntent.send()
+    } catch (e: Exception) {
+      // Typically Android refusing a foreground-service start while the app is in the
+      // background; the mesh watcher tries again.
+      TSLog.e(TAG, "startMeshVPN: $e")
+    }
+  }
+
   fun stopVPN() {
     val intent = Intent(this, IPNService::class.java).apply { action = IPNService.ACTION_STOP_VPN }
     try {

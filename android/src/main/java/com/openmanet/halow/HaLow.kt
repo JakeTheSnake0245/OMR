@@ -380,6 +380,11 @@ object HaLow {
                 "profile_add" -> debugAddProfile(intent)
                 "mesh" -> HaLowLog.line("mesh: ${MeshController.start() ?: "start requested"}")
                 "mesh_stop" -> MeshController.stop()
+                // Debug builds only: switch the tailnet off and on without the UI, to test that the
+                // mesh VPN stands on its own (the app's CONNECT/DISCONNECT receiver needs a permission
+                // that adb does not hold).
+                "vpn_stop" -> com.tailscale.ipn.App.get().stopVPN()
+                "vpn_start" -> com.tailscale.ipn.App.get().startVPN()
                 "vif_probe" ->
                     probeVif(
                         intent.getIntExtra("type", IfType.AP),

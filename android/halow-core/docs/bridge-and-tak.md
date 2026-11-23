@@ -142,6 +142,37 @@ Verified on both phones: after an app reinstall and relaunch, with no command se
 `mesh: starting automatically (the radio is running)` about 4 s later and the link comes up (10.41.0.162, 29 ms to the
 base); a Stop stayed stopped for 15 s and Start brought it back.
 
+## The mesh without the tailnet (no internet, no login)
+
+The dongle has no Android network: the mesh reaches the phone's apps (ATAK) only through the VPN interface, and that
+interface used to exist only while the tailnet was connected. That needs a login and a path to the control server, so with
+no internet, a base station that is offline, an expired key, or a phone that never logged in, the dongle was useless
+even between two phones side by side. The tailnet adds reach (the base's uplink, the TAK server at home); it must not be
+what makes the local mesh work.
+
+What changed (all additive: with the tailnet connected nothing is different):
+
+- `libtailscale/meshroute/tunaddr.go` `TunAddrs`: with no tailnet address the interface carries the **phone's own mesh
+  address** (10.41.x.x/32). ATAK advertises its interface address in its SA and the other phones answer it, so the old
+  dummy address (192.0.0.8) would have left every contact unreachable; it is kept only until the mesh has given an address.
+- `backend.go` `tunStale`: the interface is built when the VPN service connects whenever the mesh needs one, not only
+  once the tailnet reaches `Starting`, and rebuilt when the mesh address it carries changes. The "already built" markers
+  are cleared when the service goes away.
+- `IPNService.ACTION_START_MESH_VPN` / `App.startMeshVPN()`: starts the service without `setWantRunning(true)`, so the
+  tailnet is not asked to log in or reach its control server.
+- `core/mesh/LocalVpn.kt` (7 unit tests) + `MeshRouter.startLocalVpnWatch`: while LongWave is the link and the mesh is up,
+  if no VPN interface exists and the app holds the VPN permission, start it (retry no more than every 15 s). Mesh page →
+  "Keep the mesh working without the tailnet" (`mesh_local_vpn`, default on). A tailnet "Disconnect" therefore leaves the
+  mesh VPN up; to have no VPN at all, turn this off or turn mesh routing off.
+- Debug builds: `vpn_stop` / `vpn_start` broadcasts switch the tailnet off and on (the app's CONNECT/DISCONNECT receiver
+  needs a permission adb does not hold).
+
+Verified on a Galaxy S22 and S21: tailnet off → 2 s later `tun0=10.41.0.151/32`; SSH to the base through the phone's
+normal stack; ATAK joined 239.2.3.1 and 224.10.10.1 on the new interface by itself; cold start with the tailnet stopped
+→ mesh at +2 s, VPN at +12 s (once DHCP gave an address); with the tailnet off on **both** phones, ping through the VPN
+6/6 in both directions; tailnet back on → one interface (`tun0=100.64.0.23/32`), no stale duplicate, TAK sessions back.
+Needs the VPN permission granted once (any earlier Connect did it); a never-run phone still has to show that dialog.
+
 ## Not verified
 
 ATAK's *display* of mesh SA (a contact appearing from the mesh) was not watched: nothing on the mesh was sending SA

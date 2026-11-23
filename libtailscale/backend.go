@@ -263,7 +263,10 @@ func (a *App) runBackend(ctx context.Context, hardwareAttestation bool) error {
 
 			vpnService.service = s
 
-			if state >= ipn.Starting && b.isConfigNonNilAndDifferent(cfg.rcfg, cfg.dcfg) {
+			// OpenRoute: the mesh needs its TUN even when the tailnet is not
+			// connected (no login, no internet), so a service that connects for
+			// the mesh gets one whatever the Tailscale state.
+			if (state >= ipn.Starting && b.isConfigNonNilAndDifferent(cfg.rcfg, cfg.dcfg)) || tunStale(cfg.rcfg) {
 				if err := b.updateTUN(cfg.rcfg, cfg.dcfg); err != nil {
 					a.closeVpnService(err, b)
 				}
@@ -278,13 +281,16 @@ func (a *App) runBackend(ctx context.Context, hardwareAttestation bool) error {
 				netns.SetAndroidProtectFunc(nil)
 				netns.SetAndroidBindToNetworkFunc(nil)
 				vpnService.service = nil
+				// No TUN exists any more: whatever was built is no longer applied.
+				appliedMeshKey.Store("")
+				appliedTunAddrs.Store("")
 			}
 		case <-onMeshStateChanged:
 			// OpenRoute: the mesh link or its settings changed. Rebuild
 			// the TUN so its routes match, whatever the Tailscale state;
 			// but only when the routes changed, since a rebuild resets
 			// the connections of every app using the VPN.
-			if applied, _ := appliedMeshKey.Load().(string); vpnService.service != nil && meshroute.Current().RouteKey() != applied {
+			if vpnService.service != nil && tunStale(cfg.rcfg) {
 				if err := b.updateTUN(cfg.rcfg, cfg.dcfg); err != nil {
 					a.closeVpnService(err, b)
 				}
@@ -446,6 +452,24 @@ func (a *App) watchFileOpsChanges() {
 			a.shareFileHelper = helper
 		}
 	}
+}
+
+// tunStale reports whether the TUN that was last built no longer matches the
+// mesh: its routes changed, or (with no tailnet address) the mesh address it
+// carries did. It is false when there is nothing to build, so it never forces
+// a TUN for a phone with no mesh. Rebuilding resets the connections of every
+// app using the VPN, so this must stay false when nothing changed.
+func tunStale(rcfg *router.Config) bool {
+	mesh := meshroute.Current()
+	if applied, _ := appliedMeshKey.Load().(string); mesh.RouteKey() != applied {
+		return true
+	}
+	var tailnet []netip.Prefix
+	if rcfg != nil {
+		tailnet = rcfg.LocalAddrs
+	}
+	applied, _ := appliedTunAddrs.Load().(string)
+	return meshroute.AddrsKey(meshroute.TunAddrs(tailnet, mesh)) != applied
 }
 
 func (b *backend) isConfigNonNilAndDifferent(rcfg *router.Config, dcfg *dns.OSConfig) bool {

@@ -126,6 +126,7 @@ fun MeshView(
   }
   var gateway by remember { mutableStateOf(prefs.getString(MeshRouter.KEY_GATEWAY, "")!!) }
   var autoMesh by remember { mutableStateOf(prefs.getBoolean(MeshRouter.KEY_AUTO_START, true)) }
+  var localVpn by remember { mutableStateOf(prefs.getBoolean(MeshRouter.KEY_LOCAL_VPN, true)) }
   var offlineMap by remember { mutableStateOf(MeshRouter.offlineMapEnabled(context)) }
   var offlineMapWiped by remember { mutableStateOf(false) }
 
@@ -346,6 +347,15 @@ fun MeshView(
                 onToggle = {
                   autoMesh = it
                   save { putBoolean(MeshRouter.KEY_AUTO_START, it) }
+                },
+            )
+            Setting.Switch(
+                R.string.mesh_local_vpn,
+                subtitle = stringResource(R.string.mesh_local_vpn_subtitle),
+                isOn = localVpn,
+                onToggle = {
+                  localVpn = it
+                  save { putBoolean(MeshRouter.KEY_LOCAL_VPN, it) }
                 },
             )
             ButtonRow {

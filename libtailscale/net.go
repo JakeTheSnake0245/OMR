@@ -93,10 +93,10 @@ var googleDNSServers = []netip.Addr{
 	netip.MustParseAddr("2001:4860:4860::8844"),
 }
 
-// meshPlaceholderAddr is the VPN address used when the mesh is up but
-// Tailscale has no addresses yet (for example, started offline in the
-// field). 192.0.0.8 is the IANA "IPv4 dummy address" (RFC 7600).
-var meshPlaceholderAddr = netip.MustParsePrefix("192.0.0.8/32")
+// appliedTunAddrs is the meshroute.AddrsKey of the addresses the current TUN
+// was built with. With no tailnet address the TUN carries the phone's mesh
+// address (see meshroute.TunAddrs), so a new mesh address needs a rebuild.
+var appliedTunAddrs atomic.Value // string
 
 var (
 	rescueRoutes = []netip.Prefix{
@@ -148,10 +148,12 @@ func (b *backend) updateTUN(rcfg *router.Config, dcfg *dns.OSConfig) (err error)
 			}
 			return false
 		})
-		if len(localAddrs) == 0 {
-			localAddrs = []netip.Prefix{meshPlaceholderAddr}
-		}
 	}
+	// With no tailnet address (not logged in, started offline, key expired,
+	// tailnet off) the TUN still has to exist for the mesh: it carries the
+	// phone's own mesh address. See meshroute.TunAddrs.
+	localAddrs = meshroute.TunAddrs(localAddrs, mesh)
+	appliedTunAddrs.Store(meshroute.AddrsKey(localAddrs))
 
 	if disableTUN := len(localAddrs) == 0; disableTUN {
 		b.logger.Logf("updateTUN: closing old TUNs")

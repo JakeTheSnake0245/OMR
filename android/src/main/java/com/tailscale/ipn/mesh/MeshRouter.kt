@@ -14,6 +14,7 @@ import android.net.LinkProperties
 import android.net.Network
 import android.net.NetworkCapabilities
 import android.net.NetworkRequest
+import android.net.VpnService
 import android.net.wifi.WifiInfo
 import android.net.wifi.WifiManager
 import android.net.wifi.WifiNetworkSpecifier
@@ -27,6 +28,7 @@ import com.openmanet.halow.HaLow
 import com.openmanet.halow.HaLowLog
 import com.openmanet.halow.MeshController
 import com.openmanet.halow.core.mesh.AutoStart
+import com.openmanet.halow.core.mesh.LocalVpn
 import com.tailscale.ipn.App
 import com.tailscale.ipn.MainActivity
 import com.tailscale.ipn.NetworkChangeCallback
@@ -78,6 +80,8 @@ object MeshRouter {
   const val KEY_GATEWAY = "mesh_gateway"
   /** Start the LongWave mesh by itself once the radio is running (default on). */
   const val KEY_AUTO_START = "mesh_autostart"
+  /** Keep the mesh reachable by the apps when the tailnet is not connected (default on). */
+  const val KEY_LOCAL_VPN = "mesh_local_vpn"
   private const val KEY_WIFI_LAST_SUBNET = "wifi_last_subnet"
 
   const val DEFAULT_CIDRS = "10.41.0.0/16" // OpenMANET's mesh subnet
@@ -110,6 +114,9 @@ object MeshRouter {
 
   /** How often the auto-start watcher looks at the radio and the mesh. */
   private const val AUTO_START_POLL_MS = 2_000L
+
+  /** How often the local-VPN watcher looks at the mesh and the VPN interfaces. */
+  private const val LOCAL_VPN_POLL_MS = 3_000L
   /** Tailscale's address range; never routed to the mesh. */
   private const val TAILNET_CIDR = "100.64.0.0/10"
 
@@ -197,6 +204,8 @@ object MeshRouter {
   private var watchdogJob: Job? = null
   private var longwaveJob: Job? = null
   private var autoStartJob: Job? = null
+  private var localVpnJob: Job? = null
+  private val localVpn = LocalVpn()
   @Volatile private var longwaveUp = false
   @Volatile private var uplinkActive = false
   private var initialized = false
@@ -445,8 +454,49 @@ object MeshRouter {
               .collect { handler.post { evaluate() } }
         }
     startAutoMesh()
+    startLocalVpnWatch()
     evaluateLongwave()
   }
+
+  /**
+   * The mesh reaches the phone's apps only through the VPN interface, which used to exist only while
+   * the tailnet was connected: no internet, no login, an expired key, or the tailnet switched off, and
+   * the dongle was useless even between two phones side by side. While LongWave is the chosen link and
+   * the mesh is up, this brings the interface up by itself when nothing else holds it (the tailnet,
+   * when it is connected, brings its own and wins); see [LocalVpn] for the rules. The interface then
+   * carries the phone's mesh address instead of a tailnet one (libtailscale meshroute.TunAddrs).
+   */
+  private fun startLocalVpnWatch() {
+    localVpnJob?.cancel()
+    localVpnJob =
+        scope.launch {
+          while (isActive) {
+            delay(LOCAL_VPN_POLL_MS)
+            val st = MeshController.state.value
+            val go =
+                localVpn.shouldStart(
+                    System.currentTimeMillis(),
+                    prefs.getBoolean(KEY_LOCAL_VPN, true),
+                    st.phase == MeshController.Phase.RUNNING && st.address != null,
+                    vpnInterfacePresent(),
+                    VpnService.prepare(appContext) == null,
+                )
+            if (!go) continue
+            HaLowLog.line("mesh: bringing up the VPN for the mesh (the tailnet is not connected)")
+            App.get().startMeshVPN()
+          }
+        }
+  }
+
+  /** True when a VPN interface exists, or when that cannot be told (do not start a second one). */
+  private fun vpnInterfacePresent(): Boolean =
+      try {
+        java.net.NetworkInterface.getNetworkInterfaces().toList().any {
+          it.name.startsWith("tun") && it.isUp
+        }
+      } catch (e: Exception) {
+        true
+      }
 
   /**
    * LongWave comes up by itself: while it is the chosen link and the radio is running, the mesh is
@@ -487,6 +537,8 @@ object MeshRouter {
   private fun stopLongwave() {
     autoStartJob?.cancel()
     autoStartJob = null
+    localVpnJob?.cancel()
+    localVpnJob = null
     longwaveJob?.cancel()
     longwaveJob = null
     MeshController.packetSink = null

@@ -72,6 +72,13 @@ open class IPNService : VpnService(), libtailscale.IPNService {
           Libtailscale.requestVPN(this)
           START_STICKY
         }
+        ACTION_START_MESH_VPN -> {
+          // OpenRoute: the VPN interface for the LongWave mesh only. WantRunning is left as it is,
+          // so the tailnet does not try to log in or reach its control server.
+          showForegroundNotification()
+          Libtailscale.requestVPN(this)
+          START_STICKY
+        }
         "android.net.VpnService" -> {
           // This means we were started by Android due to Always On VPN.
           // We show a non-foreground notification because we weren't
@@ -254,6 +261,7 @@ open class IPNService : VpnService(), libtailscale.IPNService {
   companion object {
     const val ACTION_START_VPN = "com.tailscale.ipn.START_VPN"
     const val ACTION_STOP_VPN = "com.tailscale.ipn.STOP_VPN"
+    const val ACTION_START_MESH_VPN = "com.tailscale.ipn.START_MESH_VPN"
     const val ACTION_RESTART_VPN = "com.tailscale.ipn.RESTART_VPN"
     const val ACTION_START_FOREGROUND_ONLY = "com.tailscale.ipn.START_FOREGROUND_ONLY"
   }

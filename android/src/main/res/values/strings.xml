@@ -446,6 +446,8 @@
     <string name="mesh_gateway_help">Blank uses the router the mesh gives out. Set it to your base station\'s address (for example 10.41.0.1) if the node that answers first is not the one with the internet.</string>
     <string name="mesh_autostart">Start the mesh automatically</string>
     <string name="mesh_autostart_subtitle">Join the mesh as soon as the dongle\'s radio is running, and again if it drops or fails. If you stop the mesh yourself it stays stopped until the dongle is unplugged and plugged in again.</string>
+    <string name="mesh_local_vpn">Keep the mesh working without the tailnet</string>
+    <string name="mesh_local_vpn_subtitle">Apps such as ATAK reach the mesh through the VPN. With this on, the VPN is brought up for the mesh by itself when the tailnet is not connected: no internet, not logged in, key expired, or the tailnet switched off. Phones on the same mesh then still see each other. Needs the VPN permission to have been granted once.</string>
     <string name="mesh_uplink_header">Mesh uplink</string>
     <string name="mesh_uplink_off">Off</string>
     <string name="mesh_uplink_auto">When there\'s no other network</string>
