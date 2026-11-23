@@ -64,3 +64,6 @@ tailscale.version
 # OpenRoute release signing (never commit)
 android/keystore.properties
 *.jks
+
+# HaLow wpa_supplicant cross-build workspace (sources + OpenSSL build)
+android/native/wpas/.build

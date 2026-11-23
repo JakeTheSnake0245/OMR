@@ -1,0 +1,44 @@
+diff --git a/src/drivers/driver.h b/src/drivers/driver.h
+index 3798ec3..ac4c729 100644
+--- a/src/drivers/driver.h
++++ b/src/drivers/driver.h
+@@ -7623,5 +7623,8 @@ extern const struct wpa_driver_ops wpa_driver_atheros_ops;
+ #ifdef CONFIG_DRIVER_NONE
+ extern const struct wpa_driver_ops wpa_driver_none_ops; /* driver_none.c */
+ #endif /* CONFIG_DRIVER_NONE */
++#ifdef CONFIG_DRIVER_HALOW
++extern const struct wpa_driver_ops wpa_driver_halow_ops; /* driver_halow.c */
++#endif /* CONFIG_DRIVER_HALOW */
+ 
+ #endif /* DRIVER_H */
+diff --git a/src/drivers/drivers.c b/src/drivers/drivers.c
+index fc20c8a..4a6b66a 100644
+--- a/src/drivers/drivers.c
++++ b/src/drivers/drivers.c
+@@ -46,5 +46,8 @@ const struct wpa_driver_ops *const wpa_drivers[] =
+ #ifdef CONFIG_DRIVER_NONE
+ 	&wpa_driver_none_ops,
+ #endif /* CONFIG_DRIVER_NONE */
++#ifdef CONFIG_DRIVER_HALOW
++	&wpa_driver_halow_ops,
++#endif /* CONFIG_DRIVER_HALOW */
+ 	NULL
+ };
+diff --git a/src/drivers/drivers.mak b/src/drivers/drivers.mak
+index 100d046..52d7e5a 100644
+--- a/src/drivers/drivers.mak
++++ b/src/drivers/drivers.mak
+@@ -89,6 +89,13 @@ DRV_CFLAGS += -DCONFIG_DRIVER_NONE
+ DRV_OBJS += ../src/drivers/driver_none.o
+ endif
+ 
++ifdef CONFIG_DRIVER_HALOW
++DRV_CFLAGS += -DCONFIG_DRIVER_HALOW
++DRV_OBJS += ../src/drivers/driver_halow.o
++# Mesh peering runs the hostapd AP code (ieee802_11.c: SAE/auth handling) inside wpa_supplicant.
++NEED_AP_MLME=y
++endif
++
+ ##### PURE AP DRIVERS
+ 
+ ifdef CONFIG_DRIVER_ATHEROS
