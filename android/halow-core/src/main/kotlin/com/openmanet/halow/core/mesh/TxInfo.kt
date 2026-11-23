@@ -70,6 +70,13 @@ object TxInfo {
         build(TxFlags.vif(vifId) or TxFlags.IMMEDIATE_REPORT, tid = 0, rates = listOf(Rate(RateCode.mcs0(bwMhz), 1)))
 
     /**
+     * A data frame: MCS0 at [bwMhz] to start with, a single attempt for group addressed frames (nobody acknowledges
+     * them) and several for unicast. No hardware encryption: the frame is already protected (crypto_in_host).
+     */
+    fun data(vifId: Int, bwMhz: Int, groupAddressed: Boolean, tid: Int): ByteArray =
+        build(TxFlags.vif(vifId), tid = tid and 0xF, rates = listOf(Rate(RateCode.mcs0(bwMhz), if (groupAddressed) 1 else 4)))
+
+    /**
      * A management frame: highest TID, not power-save buffered. Whether an ACK is awaited follows from the
      * destination address (NO_ACK is a TX *status* flag, never set on transmit — mac.c:1039), so group frames
      * simply get a single attempt and unicast frames several.

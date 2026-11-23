@@ -15,9 +15,11 @@ import com.openmanet.halow.core.mesh.Bridge
 import com.openmanet.halow.core.mesh.BridgeCodec
 import com.openmanet.halow.core.mesh.BridgeFrame
 import com.openmanet.halow.core.mesh.BridgeRequest
+import com.openmanet.halow.core.mesh.Ccmp
 import com.openmanet.halow.core.mesh.MeshBeacon
 import com.openmanet.halow.core.mesh.MeshBeaconParams
 import com.openmanet.halow.core.mesh.MeshConfigIe
+import com.openmanet.halow.core.mesh.MeshData
 import com.openmanet.halow.core.mesh.MeshVif
 import com.openmanet.halow.core.mesh.WpasBridgeServer
 import com.openmanet.halow.core.profile.MeshProfile
@@ -468,6 +470,186 @@ class MeshBridgeTest {
     fun `generic parameter requests are answered as unsupported, not accepted`() {
         val rig = Rig(); val sup = Supplicant(rig.vif)
         assertEquals(-95, sup.request(Bridge.REQ_PARAM_GET_SET, le(7, 0, 1)).first)
+        sup.close()
+    }
+
+    // --- keys, stations and data ---------------------------------------------------------------------------
+
+    private val peer = hex("ecb50aff8c22")
+    private val bcast = hex("ffffffffffff")
+    private val peerGtk = ByteArray(16) { (0x10 + it).toByte() }
+    private val peerPtk = ByteArray(16) { (0x20 + it).toByte() }
+    private val ownGtk = ByteArray(16) { (0x30 + it).toByte() }
+
+    // enum key_flag: GROUP 0x10, PAIRWISE 0x20, RX 0x04, TX 0x08, DEFAULT 0x02
+    private val flagPairwise = 0x2C
+    private val flagGroupRx = 0x14
+    private val flagGroupTxDefault = 0x1A
+
+    private fun setKey(sup: Supplicant, alg: Int, addr: ByteArray?, idx: Int, flag: Int, key: ByteArray, rsc: ByteArray = ByteArray(6)) =
+        sup.request(
+            Bridge.REQ_SET_KEY,
+            le(alg.toByte(), (if (addr != null) 1 else 0).toByte(), addr ?: ByteArray(6), idx, 0, flag, rsc.size.toByte(), rsc, key.size.toByte(), key),
+        ).first
+
+    private fun staAdd(sup: Supplicant, plink: Int) =
+        sup.request(
+            Bridge.REQ_STA_ADD,
+            le(peer, 0.toShort(), 0.toShort(), 0.toShort(), 0, 0, plink.toByte(), 0.toShort(), 1.toByte(), 0.toByte()),
+        ).first
+
+    /** The frame as a peer on the air sends it: protected group data from the HD01. */
+    private fun peerGroupFrame(pn: Long, key: ByteArray = peerGtk, payload: ByteArray = ByteArray(20) { it.toByte() }): ByteArray {
+        val built = MeshData.build(bcast, peer, bcast, peer, 0, 0x123, 7, 31, 0x4305, payload)
+        return Ccmp.encrypt(key, built.header, built.body, pn, 1)
+    }
+
+    /** What the chip handed the host with this frame as the last thing on the TX queue. */
+    private fun lastDataTx(rig: Rig): ByteArray? =
+        rig.chip.packetsReceived.lastOrNull { it.first == Yaps.TX_Q }?.second?.let { s ->
+            val h = SkbHeader.parse(s); s.copyOfRange(h.payloadOffset, h.payloadOffset + h.len)
+        }
+
+    @Test
+    fun `group data from an established peer is decrypted, replay protected and delivered`() {
+        val rig = Rig(); val sup = Supplicant(rig.vif)
+        startMesh(rig, sup)
+        val got = ArrayList<MeshData.Frame>()
+        rig.vif.dataSink = { f, _ -> got += f }
+
+        // before the keys exist the frame cannot be read
+        rig.chip.queueFromChip(Yaps.RX_Q, rxSkb(peerGroupFrame(5))); rig.hw.irqHandle()
+        assertEquals(1, rig.vif.stats.dataNoKey.get())
+
+        assertEquals(0, setKey(sup, 3, peer, 1, flagGroupRx, peerGtk, rsc = byteArrayOf(4, 0, 0, 0, 0, 0)))
+        rig.chip.queueFromChip(Yaps.RX_Q, rxSkb(peerGroupFrame(5))); rig.hw.irqHandle()
+        assertEquals(1, got.size)
+        val f = got[0]
+        assertContentEquals(peer, f.ta); assertContentEquals(peer, f.sa); assertContentEquals(bcast, f.da)
+        assertEquals(0x4305, f.etherType); assertEquals(31, f.ttl); assertEquals(7, f.meshSeq)
+        assertContentEquals(ByteArray(20) { it.toByte() }, f.payload)
+
+        // the same PN again is a replay; an older one too; a newer one is fine
+        rig.chip.queueFromChip(Yaps.RX_Q, rxSkb(peerGroupFrame(5))); rig.hw.irqHandle()
+        rig.chip.queueFromChip(Yaps.RX_Q, rxSkb(peerGroupFrame(4))); rig.hw.irqHandle()
+        assertEquals(2, rig.vif.stats.dataReplay.get())
+        rig.chip.queueFromChip(Yaps.RX_Q, rxSkb(peerGroupFrame(6))); rig.hw.irqHandle()
+        assertEquals(2, got.size)
+
+        // a frame protected with some other key is rejected, and counted
+        rig.chip.queueFromChip(Yaps.RX_Q, rxSkb(peerGroupFrame(9, key = ByteArray(16)))); rig.hw.irqHandle()
+        assertEquals(1, rig.vif.stats.dataBadMic.get())
+        assertEquals(2, got.size)
+        sup.close()
+    }
+
+    @Test
+    fun `the group key RSC from the peering sets where replay protection starts`() {
+        val rig = Rig(); val sup = Supplicant(rig.vif)
+        startMesh(rig, sup)
+        val got = ArrayList<MeshData.Frame>(); rig.vif.dataSink = { f, _ -> got += f }
+        assertEquals(0, setKey(sup, 3, peer, 1, flagGroupRx, peerGtk, rsc = byteArrayOf(0xAE.toByte(), 0x47, 0, 0, 0, 0)))
+        rig.chip.queueFromChip(Yaps.RX_Q, rxSkb(peerGroupFrame(0x47ae))); rig.hw.irqHandle() // equal to the RSC: stale
+        rig.chip.queueFromChip(Yaps.RX_Q, rxSkb(peerGroupFrame(0x47af))); rig.hw.irqHandle()
+        assertEquals(1, rig.vif.stats.dataReplay.get())
+        assertEquals(1, got.size)
+        sup.close()
+    }
+
+    @Test
+    fun `an established peer is announced to the firmware step by step, and dropped when its link closes`() {
+        val rig = Rig(); val sup = Supplicant(rig.vif)
+        startMesh(rig, sup)
+        fun states() = rig.chip.commandsSeen.filter { it.messageId == CmdIds.SET_STA_STATE }.map { (it.body[8].toInt() and 0xFF) }
+        assertEquals(0, staAdd(sup, plink = 2)) // OPN_SNT
+        assertEquals(emptyList(), states())
+        assertEquals(0, staAdd(sup, plink = 5)) // ESTAB
+        assertEquals(listOf(2, 3, 4), states()) // AUTH, ASSOC, AUTHORIZED
+        assertEquals(0, staAdd(sup, plink = 5)) // repeated: nothing new
+        assertEquals(listOf(2, 3, 4), states())
+        assertEquals(listOf("ec:b5:0a:ff:8c:22"), rig.vif.establishedPeers().map { it.joinToString(":") { b -> "%02x".format(b) } })
+        assertEquals(0, staAdd(sup, plink = 6)) // HOLDING
+        assertEquals(listOf(2, 3, 4, 1), states()) // back to NONE
+        assertEquals(emptyList(), rig.vif.establishedPeers())
+        sup.close()
+    }
+
+    @Test
+    fun `sending data protects it with our group key for everyone and the pairwise key for a neighbour`() {
+        val rig = Rig(); val sup = Supplicant(rig.vif)
+        startMesh(rig, sup)
+        // without keys nothing is sent
+        assertTrue(!rig.vif.sendData(bcast, 0x4305, byteArrayOf(1, 2, 3)))
+        assertEquals(0, rig.chip.packetsReceived.count { it.first == Yaps.TX_Q })
+
+        assertEquals(0, setKey(sup, 3, bcast, 1, flagGroupTxDefault, ownGtk))
+        assertEquals(0, setKey(sup, 3, peer, 0, flagPairwise, peerPtk))
+        assertEquals(0, setKey(sup, 3, peer, 1, flagGroupRx, peerGtk))
+
+        assertTrue(rig.vif.sendData(bcast, 0x4305, byteArrayOf(9, 8, 7)))
+        val g = lastDataTx(rig)!!
+        // what a receiver holding our group key (key id 1, PN 1) makes of it
+        val d = assertNotNull(Ccmp.decrypt(ownGtk, g))
+        assertEquals(1, d.pn); assertEquals(1, d.keyId)
+        val m = assertNotNull(MeshData.parse(d.header, d.body))
+        assertContentEquals(rig.chip.macAddress, m.sa); assertContentEquals(bcast, m.da)
+        assertEquals(0x4305, m.etherType); assertContentEquals(byteArrayOf(9, 8, 7), m.payload)
+        assertEquals(0x4288, (g[0].toInt() and 0xFF) or ((g[1].toInt() and 0xFF) shl 8)) // QoS data, FromDS, protected
+        val tx = SkbHeader.parse(rig.chip.packetsReceived.last { it.first == Yaps.TX_Q }.second)
+        assertEquals(SkbChan.DATA, tx.channel)
+        assertEquals(1, tx.union[16].toInt()) // group: one attempt
+
+        // the next frame uses the next PN
+        assertTrue(rig.vif.sendData(bcast, 0x4305, byteArrayOf(1)))
+        assertEquals(2, Ccmp.decrypt(ownGtk, lastDataTx(rig)!!)!!.pn)
+
+        // unicast to the neighbour: four addresses, pairwise key, several attempts
+        assertTrue(rig.vif.sendData(peer, 0x4305, byteArrayOf(5, 5)))
+        val u = lastDataTx(rig)!!
+        val du = assertNotNull(Ccmp.decrypt(peerPtk, u))
+        assertEquals(0, du.keyId)
+        assertEquals(0x4388, (u[0].toInt() and 0xFF) or ((u[1].toInt() and 0xFF) shl 8)) // QoS data, ToDS+FromDS, protected
+        val mu = assertNotNull(MeshData.parse(du.header, du.body))
+        assertContentEquals(peer, mu.da); assertContentEquals(peer, mu.ra); assertContentEquals(rig.chip.macAddress, mu.sa)
+        assertEquals(4, SkbHeader.parse(rig.chip.packetsReceived.last { it.first == Yaps.TX_Q }.second).union[16].toInt())
+
+        // a neighbour we hold no pairwise key for gets nothing
+        assertTrue(!rig.vif.sendData(hex("020000000001"), 0x4305, byteArrayOf(1)))
+        sup.close()
+    }
+
+    @Test
+    fun `wpa_supplicant reads our group key counter and the RSC is where the next frame continues`() {
+        val rig = Rig(); val sup = Supplicant(rig.vif)
+        startMesh(rig, sup)
+        assertEquals(0, setKey(sup, 3, bcast, 1, flagGroupTxDefault, ownGtk))
+        repeat(3) { rig.vif.sendData(bcast, 0x4305, byteArrayOf(1)) }
+        val (code, seq) = sup.request(Bridge.REQ_GET_SEQNUM, le(0.toByte(), ByteArray(6), 1))
+        assertEquals(0, code)
+        assertContentEquals(byteArrayOf(3, 0, 0, 0, 0, 0), seq)
+        sup.close()
+    }
+
+    @Test
+    fun `key removal and peer removal take the keys away`() {
+        val rig = Rig(); val sup = Supplicant(rig.vif)
+        startMesh(rig, sup)
+        assertEquals(0, setKey(sup, 3, peer, 0, flagPairwise, peerPtk))
+        assertNotNull(rig.vif.keys.pairwise(peer))
+        assertEquals(0, setKey(sup, 0, peer, 0, flagPairwise, ByteArray(0))) // WPA_ALG_NONE
+        assertNull(rig.vif.keys.pairwise(peer))
+        assertEquals(0, setKey(sup, 3, peer, 0, flagPairwise, peerPtk))
+        assertEquals(0, setKey(sup, 3, peer, 1, flagGroupRx, peerGtk))
+        assertEquals(0, sup.request(Bridge.REQ_STA_REMOVE, peer).first)
+        assertNull(rig.vif.keys.pairwise(peer)); assertNull(rig.vif.keys.peerGroup(peer, 1))
+        sup.close()
+    }
+
+    @Test
+    fun `an unsupported cipher is refused rather than silently ignored`() {
+        val rig = Rig(); val sup = Supplicant(rig.vif)
+        startMesh(rig, sup)
+        assertTrue(setKey(sup, 2 /* TKIP */, peer, 0, flagPairwise, ByteArray(32)) != 0)
         sup.close()
     }
 }

@@ -18,6 +18,7 @@ import com.openmanet.halow.core.capture.S1gFrames
 import com.openmanet.halow.core.chip.MorseHw
 import com.openmanet.halow.core.hostif.IfType
 import com.openmanet.halow.core.hostif.QosDefaults
+import com.openmanet.halow.core.hostif.StaState
 import com.openmanet.halow.core.hostif.addInterface
 import com.openmanet.halow.core.hostif.configBeaconTimer
 import com.openmanet.halow.core.hostif.configBss
@@ -26,6 +27,7 @@ import com.openmanet.halow.core.hostif.removeInterface
 import com.openmanet.halow.core.hostif.setBssid
 import com.openmanet.halow.core.hostif.setChannel
 import com.openmanet.halow.core.hostif.setQosParams
+import com.openmanet.halow.core.hostif.setStaState
 import com.openmanet.halow.core.hostif.setTxPower
 import com.openmanet.halow.core.hostif.softMacStart
 import com.openmanet.halow.core.profile.ResolvedMeshProfile
@@ -66,15 +68,31 @@ class MeshVif(
         val mgmtSent = AtomicLong()
         val txStatus = AtomicLong()
 
+        /** Data frames from peers: delivered, MIC failures, no key installed, replays, unprotected, not understood. */
+        val dataOk = AtomicLong()
+        val dataBadMic = AtomicLong()
+        val dataNoKey = AtomicLong()
+        val dataReplay = AtomicLong()
+        val dataClear = AtomicLong()
+        val dataUnparsed = AtomicLong()
+        val dataSent = AtomicLong()
+
         /** Management frames delivered to wpa_supplicant, by subtype name. */
         val mgmtKinds = ConcurrentHashMap<String, AtomicLong>()
+
+        /** Every received frame by "type/subtype". */
+        val rxKinds = ConcurrentHashMap<String, AtomicLong>()
 
         /** Management frames we sent, by subtype name. */
         val mgmtSentKinds = ConcurrentHashMap<String, AtomicLong>()
         override fun toString() =
             "rx=${rxFrames.get()} err=${rxErrors.get()} beaconsHeard=${beaconsHeard.get()} " +
-                "meshBeaconsHeard=${meshBeaconsHeard.get()} mgmtToSupplicant=${mgmtDelivered.get()} " +
+                "meshBeaconsHeard=${meshBeaconsHeard.get()} " +
+                "${rxKinds.entries.sortedBy { it.key }.joinToString(prefix = "{", postfix = "}") { "${it.key}=${it.value.get()}" }} " +
+                "mgmtToSupplicant=${mgmtDelivered.get()} " +
                 "${mgmtKinds.entries.sortedBy { it.key }.joinToString(prefix = "[", postfix = "]") { "${it.key}=${it.value.get()}" }} " +
+                "data[ok=${dataOk.get()} badMic=${dataBadMic.get()} noKey=${dataNoKey.get()} replay=${dataReplay.get()} " +
+                "clear=${dataClear.get()} unparsed=${dataUnparsed.get()} sent=${dataSent.get()}] " +
                 "beaconsSent=${beaconsSent.get()} mgmtSent=${mgmtSent.get()} " +
                 "${mgmtSentKinds.entries.sortedBy { it.key }.joinToString(prefix = "[", postfix = "]") { "${it.key}=${it.value.get()}" }} " +
                 "txStatus=${txStatus.get()}"
@@ -84,6 +102,19 @@ class MeshVif(
 
     @Volatile var listener: Listener? = null
     val stats = Stats()
+
+    /** Where decrypted mesh data frames from peers go (batman-adv, once it is running), with the RSSI in dBm. */
+    @Volatile var dataSink: ((MeshData.Frame, Int) -> Unit)? = null
+
+    /** Keys wpa_supplicant installed: per-peer pairwise and group keys, our own group key. */
+    val keys = MeshKeys()
+
+    private class Station(val addr: ByteArray, val aid: Int) {
+        /** The state the firmware has been told about (enum ieee80211_sta_state). */
+        var chipState = StaState.NOTEXIST
+    }
+
+    private val stations = ConcurrentHashMap<String, Station>()
 
     /** The chip's MAC address (OTP/host table); this is our mesh point address. */
     val macAddress: ByteArray
@@ -238,6 +269,8 @@ class MeshVif(
         vifId = -1
         lastCandidateMs.clear()
         neighbours.clear()
+        stations.clear()
+        keys.clear()
         beaconCount = 0
         log("mesh: left")
     }
@@ -294,6 +327,116 @@ class MeshVif(
         yaps.service()
     }
 
+    // --- stations and keys (wpa_supplicant's sta_add / sta_remove / set_key) ------------------------------------
+
+    /**
+     * A peer-link state change. When the link is established the firmware is told the peer is an authorized
+     * station, stepping through the states mac80211 would (morse_mac_ops_sta_state, mac.c:5101); when it is
+     * not (closing, holding, blocked) the peer drops back to "none".
+     */
+    fun stationUpdate(addr: ByteArray, plinkState: Int) {
+        val mac = MeshKeys.mac(addr)
+        val st = stations.computeIfAbsent(mac) { Station(addr.copyOf(), allocAid()) }
+        val cmds = hw.commands ?: return
+        val id = vifId
+        if (id < 0) return
+        try {
+            when {
+                plinkState == PLINK_ESTAB && st.chipState < StaState.AUTHORIZED -> {
+                    // NOTEXIST -> NONE is not sent to the firmware (mac.c:5126); every later step is
+                    if (st.chipState == StaState.NOTEXIST) st.chipState = StaState.NONE
+                    for (s in intArrayOf(StaState.AUTH, StaState.ASSOC, StaState.AUTHORIZED)) {
+                        if (s > st.chipState) { cmds.setStaState(id, st.addr, st.aid, s); st.chipState = s }
+                    }
+                    log("mesh: peer $mac established (aid ${st.aid})")
+                }
+                plinkState >= PLINK_HOLDING && st.chipState > StaState.NONE -> {
+                    cmds.setStaState(id, st.addr, st.aid, StaState.NONE)
+                    st.chipState = StaState.NONE
+                    log("mesh: peer $mac link closed")
+                }
+            }
+        } catch (e: Exception) {
+            log("mesh: firmware refused station state for $mac: ${e.message}")
+        }
+    }
+
+    fun stationRemove(addr: ByteArray) {
+        val mac = MeshKeys.mac(addr)
+        val st = stations.remove(mac)
+        keys.removePeer(addr)
+        val cmds = hw.commands
+        if (st != null && st.chipState > StaState.NONE && cmds != null && vifId >= 0) {
+            runCatching { cmds.setStaState(vifId, st.addr, st.aid, StaState.NONE) }
+        }
+    }
+
+    private fun allocAid(): Int {
+        val used = stations.values.map { it.aid }.toSet()
+        return (1..MAX_AID).first { it !in used }
+    }
+
+    fun installKey(alg: Int, addr: ByteArray?, keyIdx: Int, flags: Int, seq: ByteArray, key: ByteArray): String =
+        keys.install(alg, addr, keyIdx, flags, seq, key)
+
+    // --- data ---------------------------------------------------------------------------------------------
+
+    @Volatile private var dataSeq = 0
+    @Volatile private var meshSeq = 0L
+    private val txLock = Any()
+    @Volatile private var dataLogged = 0
+
+    /**
+     * Sends [payload] as a mesh data frame to [da] (a neighbour's address, or a group address for everyone),
+     * protected with the matching key. Returns false, sending nothing, if the mesh is not up or there is no key
+     * for the destination — frames are only ever sent to peers we have an established link with.
+     */
+    fun sendData(da: ByteArray, etherType: Int, payload: ByteArray, tid: Int = 0): Boolean {
+        val yaps = hw.yaps ?: return false
+        if (!joined || vifId < 0) return false
+        val group = (da[0].toInt() and 1) != 0
+        val key = (if (group) keys.ownGroup() else keys.pairwise(da)) ?: return false
+        val ta = macAddress
+        synchronized(txLock) {
+            dataSeq = (dataSeq + 1) and 0xFFF
+            meshSeq++
+            val built = MeshData.build(da, ta, da, ta, tid, dataSeq, meshSeq, MeshData.DEFAULT_TTL, etherType, payload)
+            val frame = Ccmp.encrypt(key.tk, built.header, built.body, key.nextTxPn(), key.keyId)
+            yaps.enqueue(Yaps.TX_Q, SkbHeader.txPacket(SkbChan.DATA, frame, TxInfo.data(vifId, channel.opBwMhz, group, tid)))
+            yaps.service()
+        }
+        stats.dataSent.incrementAndGet()
+        return true
+    }
+
+    /** Peers with an established link, as the firmware knows them. */
+    fun establishedPeers(): List<ByteArray> =
+        stations.values.filter { it.chipState == StaState.AUTHORIZED }.map { it.addr }
+
+    private fun onData(f: ByteArray, rssi: Int) {
+        val c = (f[0].toInt() and 0xFF) or ((f[1].toInt() and 0xFF) shl 8)
+        if ((c shr 4) and 0xF != 8) return // QoS data only; QoS-null and the rest carry nothing for us
+        if (c and Ccmp.FC_PROTECTED == 0) { stats.dataClear.incrementAndGet(); return }
+        val ra = f.copyOfRange(4, 10)
+        val ta = f.copyOfRange(10, 16)
+        if (ta.contentEquals(macAddress)) return
+        val group = (ra[0].toInt() and 1) != 0
+        if (!group && !ra.contentEquals(macAddress)) return
+        val (_, keyId) = Ccmp.peek(f) ?: run { stats.dataUnparsed.incrementAndGet(); return }
+        val key = (if (group) keys.peerGroup(ta, keyId) else keys.pairwise(ta))
+            ?: run { stats.dataNoKey.incrementAndGet(); return }
+        val d = Ccmp.decrypt(key.tk, f) ?: run { stats.dataBadMic.incrementAndGet(); return }
+        val qcOff = if (c and 0x0300 == 0x0300) 30 else 24
+        if (!key.acceptRx(d.header[qcOff].toInt() and 0xF, d.pn)) { stats.dataReplay.incrementAndGet(); return }
+        val m = MeshData.parse(d.header, d.body) ?: run { stats.dataUnparsed.incrementAndGet(); return }
+        stats.dataOk.incrementAndGet()
+        if (trace && dataLogged < DATA_TRACE_LIMIT) {
+            dataLogged++
+            log("rx data from ${MeshKeys.mac(m.ta)} ${if (m.group) "group" else "unicast"} ethertype=0x%04x ttl=${m.ttl} len=${m.payload.size} ${hex(m.payload, 28)}".format(m.etherType))
+        }
+        dataSink?.invoke(m, rssi)
+    }
+
     // --- RX -----------------------------------------------------------------------------------------------
 
     /** Plug into `CommandChannel.onDataFrame`. */
@@ -313,10 +456,12 @@ class MeshVif(
         val type = (fc shr 2) and 3
         val subtype = (fc shr 4) and 0xF
         val freqKhz = rx.freq100kHz * 100
+        stats.rxKinds.computeIfAbsent("${KIND_NAMES[type]}/$subtype") { AtomicLong() }.incrementAndGet()
         when {
             type == 3 && subtype == 1 -> onS1gBeacon(frame, rx.rssi) // extension frame, S1G beacon
             type == 0 -> onMgmt(frame, freqKhz, rx.rssi)
-            else -> Unit // data: not before M3
+            type == 2 -> onData(frame, rx.rssi)
+            else -> Unit // control frames are handled by the radio
         }
     }
 
@@ -384,6 +529,13 @@ class MeshVif(
         b.take(max).joinToString("") { "%02x".format(it) } + if (b.size > max) "…(${b.size}B)" else ""
 
     companion object {
+        private val KIND_NAMES = arrayOf("mgmt", "ctl", "data", "ext")
+        private const val DATA_TRACE_LIMIT = 12
+        private const val MAX_AID = 2007
+
+        // wpa_supplicant's enum mesh_plink_state (common/defs.h)
+        const val PLINK_ESTAB = 5
+        const val PLINK_HOLDING = 6
         private const val CANDIDATE_RENOTIFY_MS = 10_000L
 
         /** MESH_CONFIG_NEIGHBOR_ENTRY_VALIDITY_IN_TU (mesh.h) = 524288 TU of 1.024 ms. */

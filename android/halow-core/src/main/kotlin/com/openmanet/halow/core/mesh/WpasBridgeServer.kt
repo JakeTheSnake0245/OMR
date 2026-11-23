@@ -79,12 +79,16 @@ class WpasBridgeServer(
             is BridgeRequest.MbcaConf -> { vif.setMbca(req); Reply(0) }
             is BridgeRequest.SetMeshDynamicPeering -> Reply(0)
             is BridgeRequest.SendMlme -> { vif.sendMgmt(req.frame); Reply(0) }
-            // Stations, keys and sequence numbers arrive with the peering milestone.
-            is BridgeRequest.StaAdd -> { log("bridge: sta_add ${hex(req.addr)} plink=${req.plinkState} (not yet applied)"); Reply(0) }
-            is BridgeRequest.StaRemove -> { log("bridge: sta_remove ${hex(req.addr)} (not yet applied)"); Reply(0) }
-            is BridgeRequest.StaSetFlags -> Reply(0)
-            is BridgeRequest.SetKey -> { log("bridge: set_key alg=${req.alg} idx=${req.keyIdx} len=${req.key.size} (not yet applied)"); Reply(0) }
-            is BridgeRequest.GetSeqnum -> Reply(0, ByteArray(6))
+            is BridgeRequest.StaAdd -> { vif.stationUpdate(req.addr, req.plinkState); Reply(0) }
+            is BridgeRequest.StaRemove -> { log("bridge: sta_remove ${hex(req.addr)}"); vif.stationRemove(req.addr); Reply(0) }
+            is BridgeRequest.StaSetFlags -> Reply(0) // authorization follows the peer-link state in sta_add
+            is BridgeRequest.SetKey -> {
+                // key indices and kinds only: never the key
+                val what = vif.installKey(req.alg, req.addr, req.keyIdx, req.keyFlag, req.seq, req.key)
+                log("bridge: set_key alg=${req.alg} idx=${req.keyIdx}: $what")
+                Reply(0)
+            }
+            is BridgeRequest.GetSeqnum -> Reply(0, vif.keys.seqnum(req.addr, req.idx))
             is BridgeRequest.ChannelInfo -> Reply(0)
             // Generic firmware parameters are only touched by the channelization-scheme logic for multi-scheme
             // countries (AU); nothing the mesh point needs, and silently accepting a write would hide a bug.
