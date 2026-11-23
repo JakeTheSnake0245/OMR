@@ -183,7 +183,12 @@ object MeshRouter {
   fun settingsChanged() {
     handler.post {
       if (!initialized) return@post
-      stopLinkWatch()
+      // Staying on LongWave: keep the pipe, since replacing it would orphan the sockets Tailscale
+      // holds on the old one.
+      val keepLongwave =
+          prefs.getBoolean(KEY_ENABLED, true) &&
+              LinkMode.from(prefs.getString(KEY_LINK_MODE, null)) == LinkMode.LONGWAVE
+      stopLinkWatch(keepLongwave)
       startLinkWatch()
       evaluate()
     }
@@ -375,6 +380,10 @@ object MeshRouter {
   // through a packet pipe into that host instead of through sockets bound to a network.
 
   private fun startLongwave() {
+    if (longwaveJob != null) { // already attached (a settings change that stays on LongWave)
+      evaluateLongwave()
+      return
+    }
     Libtailscale.setMeshPipe(
         object : MeshPipe {
           override fun writeMeshPacket(pkt: ByteArray?) {
@@ -398,7 +407,7 @@ object MeshRouter {
     longwaveJob = null
     MeshController.packetSink = null
     Libtailscale.setMeshPipe(null)
-    if (longwaveUp) Libtailscale.setMeshState("", "", false)
+    // No setMeshState here: whatever the link mode is now, evaluate() reports its routes next.
     longwaveUp = false
   }
 
@@ -412,11 +421,16 @@ object MeshRouter {
             addr != null &&
             st.prefixLength in MIN_MESH_PREFIX..32
     var refused: String? = null
-    // Same rule as for any link: the subnet the radio hands out is routed only where it falls
-    // inside the configured mesh ranges.
+    // While LongWave is the chosen link the configured mesh ranges stay routed even when the mesh
+    // is not joined (nothing is sent to it then): the VPN is rebuilt whenever its routes change,
+    // and that resets the connections of every app using it, a TAK server session among them, so
+    // the mesh coming and going must not touch it. Once there is a lease its subnet is used the
+    // way it is for any link: routed only where it falls inside the configured ranges.
     val routes =
-        if (!up) {
+        if (!enabled) {
           emptyList()
+        } else if (!up) {
+          meshRanges()
         } else {
           val ranges = meshRanges()
           if (prefs.getBoolean(KEY_AUTO_SUBNET, true)) {
@@ -441,10 +455,10 @@ object MeshRouter {
     val groupRoutes = if (routes.isEmpty()) emptyList() else Cot.DEFAULT_GROUPS.map { "$it/32" }
     Libtailscale.setMeshState(
         (routes + groupRoutes).joinToString(","),
-        if (routes.isEmpty()) "" else addr,
+        if (up && routes.isNotEmpty()) addr.orEmpty() else "",
         false,
     )
-    longwaveUp = routes.isNotEmpty()
+    longwaveUp = up && routes.isNotEmpty()
     val detail =
         when {
           !enabled -> "mesh routing off"
@@ -465,8 +479,8 @@ object MeshRouter {
     )
   }
 
-  private fun stopLinkWatch() {
-    stopLongwave()
+  private fun stopLinkWatch(keepLongwave: Boolean = false) {
+    if (!keepLongwave) stopLongwave()
     for (cb in listOfNotNull(linkCallback, wifiHoldCallback)) {
       try {
         cm.unregisterNetworkCallback(cb)

@@ -36,9 +36,18 @@ func ListenPacket(ctx context.Context, network, addr string, lc *net.ListenConfi
 	if network != "udp4" || !s.Active() || !s.LocalAddr.IsValid() {
 		return primary, nil
 	}
-	if activePipe() != nil {
-		// A pipe link has no Android network for a second socket to bind to.
-		return primary, nil
+	if p := activePipe(); p != nil {
+		// A pipe link has no Android network for a second socket to bind to. The pipe
+		// stack gets a socket on the same port instead, so what peers on the mesh send
+		// to our advertised endpoint (the mesh address, this port) reaches magicsock.
+		port := uint16(primary.LocalAddr().(*net.UDPAddr).Port)
+		ps, err := p.listenUDP(port)
+		if err != nil {
+			log.Printf("mesh: magicsock pipe socket: %v", err)
+			return primary, nil
+		}
+		log.Printf("mesh: magicsock using the mesh pipe on port %d alongside %v", port, primary.LocalAddr())
+		return newMeshDualConn(primary, ps), nil
 	}
 	mlc := net.ListenConfig{Control: bindControl(netMesh)}
 	mpc, err := mlc.ListenPacket(ctx, "udp4", net.JoinHostPort(s.LocalAddr.String(), "0"))
@@ -56,11 +65,20 @@ type meshDatagram struct {
 	err  error
 }
 
+// udpSock is what meshDualConn needs of its mesh half: a UDP socket bound to
+// the mesh network, or (see pipeUDP) one that lives on the pipe stack.
+type udpSock interface {
+	ReadFromUDPAddrPort(b []byte) (int, netip.AddrPort, error)
+	WriteToUDPAddrPort(b []byte, addr netip.AddrPort) (int, error)
+	SetWriteDeadline(t time.Time) error
+	Close() error
+}
+
 // meshDualConn is a nettype.PacketConn over two UDP sockets: the regular
-// one and one bound to the mesh network.
+// one and one for the mesh.
 type meshDualConn struct {
 	primary *net.UDPConn
-	mesh    *net.UDPConn
+	mesh    udpSock
 
 	pkts      chan meshDatagram
 	closed    chan struct{}
@@ -71,7 +89,7 @@ type meshDualConn struct {
 	deadlineChanged chan struct{} // closed and replaced when readDeadline changes
 }
 
-func newMeshDualConn(primary, mesh *net.UDPConn) *meshDualConn {
+func newMeshDualConn(primary *net.UDPConn, mesh udpSock) *meshDualConn {
 	c := &meshDualConn{
 		primary:         primary,
 		mesh:            mesh,
@@ -84,7 +102,7 @@ func newMeshDualConn(primary, mesh *net.UDPConn) *meshDualConn {
 	return c
 }
 
-func (c *meshDualConn) readLoop(uc *net.UDPConn) {
+func (c *meshDualConn) readLoop(uc udpSock) {
 	buf := make([]byte, 65535)
 	for {
 		n, from, err := uc.ReadFromUDPAddrPort(buf)

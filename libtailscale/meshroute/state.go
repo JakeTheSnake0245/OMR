@@ -69,6 +69,25 @@ func (s *State) equal(o *State) bool {
 	return true
 }
 
+// RouteKey identifies the part of the state that decides what the VPN must
+// route: the mesh prefixes and whether internet rescue is on. Two states with
+// the same key need the same TUN, so a change of only the device's mesh
+// address does not have to rebuild it (rebuilding resets the connections of
+// every app that is using the VPN, a TAK server session among them).
+func (s *State) RouteKey() string {
+	if !s.Active() {
+		return ""
+	}
+	parts := make([]string, 0, len(s.Prefixes)+1)
+	for _, p := range s.Prefixes {
+		parts = append(parts, p.String())
+	}
+	if s.Rescue {
+		parts = append(parts, "rescue")
+	}
+	return strings.Join(parts, ",")
+}
+
 var cur atomic.Pointer[State]
 
 // Current returns the current mesh state. It may be nil.

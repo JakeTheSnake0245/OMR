@@ -11,6 +11,7 @@ import (
 	"runtime/debug"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"syscall"
 
 	"github.com/tailscale/tailscale-android/libtailscale/ifaceparse"
@@ -43,8 +44,22 @@ type VpnService struct {
 
 var vpnService = &VpnService{}
 
-// Report interfaces in the device in net.Interface format.
+// Report interfaces in the device in net.Interface format. OpenRoute: a mesh
+// link the app drives itself (the LongWave dongle) has no Android interface, so
+// it is listed here as a pseudo interface carrying the device's mesh address;
+// that is what makes Tailscale advertise the address to peers on the mesh.
 func (a *App) getInterfaces() ([]netmon.Interface, error) {
+	ifaces, err := a.getPhoneInterfaces()
+	if err != nil {
+		return nil, err
+	}
+	if pi := meshroute.PipeInterface(); pi != nil {
+		ifaces = append(ifaces, *pi)
+	}
+	return ifaces, nil
+}
+
+func (a *App) getPhoneInterfaces() ([]netmon.Interface, error) {
 	jsonStr, err := a.appCtx.GetInterfacesAsJson()
 	if err != nil {
 		return nil, err
@@ -94,6 +109,11 @@ var (
 	}
 )
 
+// appliedMeshKey is the meshroute.State.RouteKey the current TUN was built
+// for, so a mesh state change that does not alter the routes (a new DHCP
+// address, say) does not rebuild it and reset the apps' connections.
+var appliedMeshKey atomic.Value // string
+
 func (b *backend) updateTUN(rcfg *router.Config, dcfg *dns.OSConfig) (err error) {
 	b.logger.Logf("updateTUN: changed")
 	defer b.logger.Logf("updateTUN: finished")
@@ -109,6 +129,7 @@ func (b *backend) updateTUN(rcfg *router.Config, dcfg *dns.OSConfig) (err error)
 	// subnets (and, during internet rescue, the IPv4 internet); meshTUN
 	// diverts that traffic before it reaches WireGuard.
 	mesh := meshroute.Current()
+	appliedMeshKey.Store(mesh.RouteKey())
 	routes := slices.Clone(rcfg.Routes)
 	localRoutes := rcfg.LocalRoutes
 	localAddrs := rcfg.LocalAddrs

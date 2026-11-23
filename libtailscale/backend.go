@@ -183,6 +183,7 @@ func (a *App) runBackend(ctx context.Context, hardwareAttestation bool) error {
 		cfg           configPair
 		state         ipn.State
 		lastMeshLocal netip.Addr
+		lastPipeGen   uint64
 	)
 
 	stateCh := make(chan ipn.State)
@@ -269,8 +270,10 @@ func (a *App) runBackend(ctx context.Context, hardwareAttestation bool) error {
 			}
 		case <-onMeshStateChanged:
 			// OpenRoute: the mesh link or its settings changed. Rebuild
-			// the TUN so its routes match, whatever the Tailscale state.
-			if vpnService.service != nil {
+			// the TUN so its routes match, whatever the Tailscale state;
+			// but only when the routes changed, since a rebuild resets
+			// the connections of every app using the VPN.
+			if applied, _ := appliedMeshKey.Load().(string); vpnService.service != nil && meshroute.Current().RouteKey() != applied {
 				if err := b.updateTUN(cfg.rcfg, cfg.dcfg); err != nil {
 					a.closeVpnService(err, b)
 				}
@@ -281,8 +284,15 @@ func (a *App) runBackend(ctx context.Context, hardwareAttestation bool) error {
 			if m := meshroute.Current(); m != nil {
 				meshLocal = m.LocalAddr
 			}
-			if meshLocal != lastMeshLocal {
+			if gen := meshroute.PipeGeneration(); meshLocal != lastMeshLocal || gen != lastPipeGen {
 				lastMeshLocal = meshLocal
+				lastPipeGen = gen
+				// Refresh the interface list first: a pipe mesh link's address is
+				// listed as a pseudo interface (see getInterfaces), and magicsock
+				// advertises whatever netmon reports.
+				if b.netMon != nil {
+					b.netMon.InjectEvent()
+				}
 				b.backend.DebugRebind()
 			}
 		case i := <-onDNSConfigChanged:

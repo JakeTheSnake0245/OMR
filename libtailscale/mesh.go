@@ -89,9 +89,15 @@ type MeshPipe interface {
 func SetMeshPipe(p MeshPipe) {
 	if p == nil {
 		meshroute.SetPipe(nil)
-		return
+	} else {
+		meshroute.SetPipe(p)
 	}
-	meshroute.SetPipe(p)
+	// Let the backend reopen magicsock's sockets: the pipe stack they were
+	// bound on is gone.
+	select {
+	case onMeshStateChanged <- struct{}{}:
+	default:
+	}
 }
 
 // MeshPipeInput hands the stack an IPv4 packet that arrived from the pipe.

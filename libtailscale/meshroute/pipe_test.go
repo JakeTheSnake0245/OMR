@@ -6,7 +6,9 @@ package meshroute
 import (
 	"context"
 	"io"
+	"net"
 	"net/netip"
+	"strconv"
 	"sync"
 	"testing"
 	"time"
@@ -367,6 +369,127 @@ func TestPipeMulticast(t *testing.T) {
 	case pkt := <-toDevice:
 		t.Errorf("a second packet reached the device: % x", pkt[:20])
 	case <-time.After(300 * time.Millisecond):
+	}
+}
+
+// TestPipeMagicsockSocket: with a pipe attached, magicsock's socket is paired with one on the pipe stack
+// bound to the same port, so a peer on the mesh sees traffic come from the advertised port and what it
+// sends back to that port is read by magicsock (disco and WireGuard for tailnet peers on the mesh).
+func TestPipeMagicsockSocket(t *testing.T) {
+	peer := pipeForTest(t)
+	pc, err := ListenPacket(context.Background(), "udp4", "127.0.0.1:0", &net.ListenConfig{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pc.Close()
+	port := pc.LocalAddr().(*net.UDPAddr).Port
+	dc, ok := pc.(*meshDualConn)
+	if !ok {
+		t.Fatalf("ListenPacket returned %T; want the dual socket", pc)
+	}
+	if _, ok := dc.mesh.(*pipeUDP); !ok {
+		t.Fatalf("mesh half is %T; want the pipe socket", dc.mesh)
+	}
+
+	peerIP := tcpip.AddrFrom4([4]byte{10, 41, 0, 1})
+	rx, err := gonet.DialUDP(peer.s, &tcpip.FullAddress{NIC: 1, Addr: peerIP, Port: 7777}, nil, ipv4.ProtocolNumber)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rx.Close()
+
+	// magicsock -> peer on the mesh
+	to := netip.MustParseAddrPort("10.41.0.1:7777")
+	if _, err := pc.WriteToUDPAddrPort([]byte("disco-ping"), to); err != nil {
+		t.Fatal(err)
+	}
+	buf := make([]byte, 2048)
+	rx.SetReadDeadline(time.Now().Add(5 * time.Second))
+	n, from, err := rx.ReadFrom(buf)
+	if err != nil {
+		t.Fatalf("the peer never heard magicsock: %v", err)
+	}
+	if got, want := from.String(), net.JoinHostPort("10.41.0.146", strconv.Itoa(port)); got != want || string(buf[:n]) != "disco-ping" {
+		t.Errorf("the peer heard %q from %s; want it from %s", buf[:n], got, want)
+	}
+
+	// peer -> magicsock, to the advertised address and port
+	tx, err := gonet.DialUDP(peer.s, &tcpip.FullAddress{NIC: 1, Addr: peerIP, Port: 7778},
+		&tcpip.FullAddress{NIC: 1, Addr: tcpip.AddrFrom4([4]byte{10, 41, 0, 146}), Port: uint16(port)}, ipv4.ProtocolNumber)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Close()
+	if _, err := tx.Write([]byte("disco-pong")); err != nil {
+		t.Fatal(err)
+	}
+	pc.SetReadDeadline(time.Now().Add(5 * time.Second))
+	n, ap, err := pc.ReadFromUDPAddrPort(buf)
+	if err != nil {
+		t.Fatalf("magicsock never heard the peer: %v", err)
+	}
+	if string(buf[:n]) != "disco-pong" || ap != netip.MustParseAddrPort("10.41.0.1:7778") {
+		t.Errorf("magicsock read %q from %v", buf[:n], ap)
+	}
+
+	// traffic that is not for the mesh still leaves by the regular socket
+	other, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer other.Close()
+	if _, err := pc.WriteToUDPAddrPort([]byte("internet"), other.LocalAddr().(*net.UDPAddr).AddrPort()); err != nil {
+		t.Fatal(err)
+	}
+	other.SetReadDeadline(time.Now().Add(5 * time.Second))
+	if _, from, err := other.ReadFromUDPAddrPort(buf); err != nil || int(from.Port()) != port {
+		t.Errorf("a non-mesh datagram: %v from %v, want the primary socket on port %d", err, from, port)
+	}
+}
+
+// TestRouteKey: a change of only the device's mesh address must not look like a route change, or the
+// TUN would be rebuilt (resetting every app's connections) on each DHCP lease.
+func TestRouteKey(t *testing.T) {
+	setMeshForTest(t, "10.41.0.0/16", false)
+	a := Current().RouteKey()
+	SetState("10.41.0.0/16", "10.41.0.99", false) // new lease, same routes
+	if b := Current().RouteKey(); a == "" || a != b {
+		t.Errorf("route key changed with the address: %q -> %q", a, b)
+	}
+	SetState("10.41.0.0/16,239.2.3.1/32", "10.41.0.99", false)
+	if Current().RouteKey() == a {
+		t.Error("route key did not change when a route was added")
+	}
+	SetState("10.41.0.0/16", "10.41.0.99", true)
+	if Current().RouteKey() == a {
+		t.Error("route key did not change when rescue came on")
+	}
+	SetState("", "", false)
+	if Current().RouteKey() != "" {
+		t.Error("a down mesh should have an empty key")
+	}
+	var nilState *State
+	if nilState.RouteKey() != "" {
+		t.Error("a nil state should have an empty key")
+	}
+}
+
+func TestPipeInterface(t *testing.T) {
+	if PipeInterface() != nil {
+		t.Error("an interface without a pipe")
+	}
+	pipeForTest(t)
+	ifc := PipeInterface()
+	if ifc == nil {
+		t.Fatal("no interface for the attached pipe")
+	}
+	addrs, _ := ifc.Addrs()
+	if len(addrs) != 1 || addrs[0].(*net.IPNet).IP.String() != "10.41.0.146" || !ifc.IsUp() || ifc.IsLoopback() {
+		t.Errorf("interface %+v addrs %v", ifc.Interface, addrs)
+	}
+	SetState("10.41.0.0/16", "", false) // lease gone
+	if PipeInterface() != nil {
+		t.Error("an interface without an address")
 	}
 }
 

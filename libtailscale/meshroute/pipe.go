@@ -21,6 +21,7 @@ import (
 	"gvisor.dev/gvisor/pkg/tcpip/stack"
 	"gvisor.dev/gvisor/pkg/tcpip/transport/tcp"
 	"gvisor.dev/gvisor/pkg/tcpip/transport/udp"
+	"tailscale.com/net/netmon"
 )
 
 // A Pipe is a mesh link that has no Android network: the app drives the
@@ -65,10 +66,20 @@ func SetPipe(p Pipe) {
 			return
 		}
 	}
-	if old := activePipeStack.Swap(next); old != nil {
+	old := activePipeStack.Swap(next)
+	pipeGen.Add(1)
+	if old != nil {
 		old.close()
 	}
 }
+
+// pipeGen counts attach/detach events, so the backend can tell that the
+// sockets it holds on an earlier pipe stack are dead and reopen them.
+var pipeGen atomic.Uint64
+
+// PipeGeneration returns a number that changes whenever the pipe is attached,
+// replaced or detached.
+func PipeGeneration() uint64 { return pipeGen.Load() }
 
 // PipeInput hands the stack an IPv4 packet that arrived from the mesh for
 // this device. It never blocks; packets are dropped when the stack falls
@@ -186,6 +197,10 @@ func (p *pipeStack) deliver(pkt []byte) {
 		}
 		return
 	}
+	// The stack only accepts packets for addresses it holds; keep it in step with
+	// the device's mesh address so what arrives for a socket we hold (magicsock's
+	// port, see listenUDP) is not dropped before anything has dialled out.
+	p.ensureAddr()
 	if len(pkt) >= header.IPv4MinimumSize+header.ICMPv4MinimumSize && header.IPv4(pkt).TransportProtocol() == header.ICMPv4ProtocolNumber {
 		ihl := int(pkt[0]&0x0f) * 4
 		if ihl >= header.IPv4MinimumSize && len(pkt) >= ihl+header.ICMPv4MinimumSize {
@@ -256,6 +271,78 @@ func (p *pipeStack) dial(ctx context.Context, network string, dst netip.AddrPort
 		return c, nil
 	}
 	return nil, errors.New("unsupported network " + network)
+}
+
+// pipeUDP is a UDP socket on the pipe stack, adapted to what meshDualConn
+// needs of its mesh half. magicsock's WireGuard and disco traffic for peers
+// on the mesh goes through it.
+type pipeUDP struct {
+	c  *gonet.UDPConn
+	ps *pipeStack
+}
+
+// listenUDP binds a UDP socket on the pipe stack to port, on any address, so
+// it can be created before the device has a mesh address.
+func (p *pipeStack) listenUDP(port uint16) (*pipeUDP, error) {
+	c, err := gonet.DialUDP(p.ipstack, &tcpip.FullAddress{NIC: pipeNICID, Port: port}, nil, ipv4.ProtocolNumber)
+	if err != nil {
+		return nil, err
+	}
+	return &pipeUDP{c: c, ps: p}, nil
+}
+
+func (u *pipeUDP) ReadFromUDPAddrPort(b []byte) (int, netip.AddrPort, error) {
+	n, from, err := u.c.ReadFrom(b)
+	if err != nil {
+		// The stack is gone or the socket closed: end the read loop.
+		return 0, netip.AddrPort{}, net.ErrClosed
+	}
+	ua, ok := from.(*net.UDPAddr)
+	if !ok {
+		return n, netip.AddrPort{}, nil
+	}
+	ap := ua.AddrPort()
+	return n, netip.AddrPortFrom(ap.Addr().Unmap(), ap.Port()), nil
+}
+
+func (u *pipeUDP) WriteToUDPAddrPort(b []byte, addr netip.AddrPort) (int, error) {
+	if _, err := u.ps.ensureAddr(); err != nil {
+		return 0, err
+	}
+	return u.c.WriteTo(b, &net.UDPAddr{IP: addr.Addr().AsSlice(), Port: int(addr.Port())})
+}
+
+func (u *pipeUDP) SetWriteDeadline(t time.Time) error { return u.c.SetWriteDeadline(t) }
+
+func (u *pipeUDP) Close() error { return u.c.Close() }
+
+// pipeIfIndex is the index given to the pipe's pseudo interface; real
+// interfaces on a phone have small indexes.
+const pipeIfIndex = 10_000
+
+// PipeInterface describes the pipe mesh link as a network interface, or nil
+// when there is none or it has no address yet. Android has no interface for
+// the dongle, so Tailscale's interface list would never include the mesh
+// address; adding this entry is what makes it advertise the address as a
+// local endpoint, as it does for the address of an Ethernet or Wi-Fi mesh link,
+// and lets peers on the mesh find us with disco.
+func PipeInterface() *netmon.Interface {
+	if activePipe() == nil {
+		return nil
+	}
+	s := cur.Load()
+	if s == nil || !s.LocalAddr.IsValid() {
+		return nil
+	}
+	return &netmon.Interface{
+		Interface: &net.Interface{
+			Name:  "longwave0",
+			Index: pipeIfIndex,
+			MTU:   pipeMTU,
+			Flags: net.FlagUp | net.FlagBroadcast | net.FlagMulticast,
+		},
+		AltAddrs: []net.Addr{&net.IPNet{IP: net.IP(s.LocalAddr.AsSlice()), Mask: net.CIDRMask(32, 32)}},
+	}
 }
 
 // sendMulticast sends a UDP datagram the device's apps addressed to a group
