@@ -95,6 +95,33 @@ class BatmanTest {
     }
 
     @Test
+    fun `a broadcast packet has a 14 byte header and the frame inside reaches the host intact`() {
+        val arp = hex("ffffffffffff") + other + hex("0806") + ByteArray(28) { (it + 1).toByte() }
+        // layout written out from struct batadv_bcast_packet: type, version, ttl, reserved, seqno, orig
+        assertContentEquals(hex("010f3200") + hex("00000007") + hd01 + arp, Bat.bcastPacket(50, 7, hd01, arp))
+
+        var now = 0L
+        val radio = Radio(us)
+        val node = BatmanNode(radio, client, nowMs = { now }, random = java.util.Random(1))
+        val got = ArrayList<ByteArray>()
+        node.ethernetSink = { got += it }
+        node.tick()
+        node.onFrame(frame(hd01, Bat.Elp(hd01, 1, 500).encode()))
+        val tt = Bat.TtData(Bat.TT_OGM_DIFF, 1, listOf(Bat.TtVlan(TtCrc.entry(0, 0, other), 0)), listOf(Bat.TtChange(0, other, 0)))
+        node.onFrame(frame(hd01, Bat.Ogm2(50, 0, 100, hd01, Bat.THROUGHPUT_MAX, Bat.Tvlv.encodeAll(listOf(Bat.Tvlv(Bat.TVLV_TT, 1, tt.encode())))).encode()))
+        node.onFrame(frame(hd01, Bat.bcastPacket(50, 7, hd01, arp)))
+        assertContentEquals(arp, got.single())
+
+        // and what we flood ourselves is laid out the same way
+        radio.sent.clear()
+        assertTrue(node.sendEthernet(hex("ffffffffffff") + client + hex("0806") + ByteArray(28)))
+        val out = radio.ofType(Bat.BCAST).first().second
+        assertContentEquals(hex("010f3200"), out.copyOfRange(0, 4))
+        assertContentEquals(us, out.copyOfRange(8, 14))
+        assertContentEquals(hex("ffffffffffff") + client + hex("0806") + ByteArray(28), out.copyOfRange(14, out.size))
+    }
+
+    @Test
     fun `a table that does not add up is requested from the originator`() {
         var now = 0L
         val radio = Radio(us)

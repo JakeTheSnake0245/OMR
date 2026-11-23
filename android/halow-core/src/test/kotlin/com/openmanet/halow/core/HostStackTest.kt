@@ -1,0 +1,264 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+package com.openmanet.halow.core
+
+import com.openmanet.halow.core.TestProfiles.hex
+import com.openmanet.halow.core.net.Cot
+import com.openmanet.halow.core.net.HostStack
+import com.openmanet.halow.core.net.Inet
+import java.time.Instant
+import kotlin.test.Test
+import kotlin.test.assertContentEquals
+import kotlin.test.assertEquals
+import kotlin.test.assertFalse
+import kotlin.test.assertNotNull
+import kotlin.test.assertNull
+import kotlin.test.assertTrue
+
+class HostStackTest {
+    private val us = hex("0e0000000001")
+    private val router = hex("ecb50aff8c22")
+    private val routerIp = Inet.ip("10.41.0.1")
+    private val myIp = Inet.ip("10.41.7.23")
+
+    private class Rig(mac: ByteArray) {
+        var now = 0L
+        val sent = ArrayList<ByteArray>()
+        val host = HostStack(mac, { sent += it; true }, { now }, java.util.Random(7))
+        fun ofType(t: Int) = sent.filter { Inet.u16(it, 12) == t }
+        fun ipFrames(proto: Int) = ofType(Inet.ETH_IPV4).filter { Inet.u8(it, 23) == proto }
+    }
+
+    private fun udpPayload(f: ByteArray) = f.copyOfRange(Inet.ETH_HLEN + Inet.IPV4_HLEN + Inet.UDP_HLEN, Inet.ETH_HLEN + Inet.u16(f, 16))
+
+    private fun dhcpReply(type: Int, xid: Int, yiaddr: Int, mac: ByteArray, lease: Int = 3600): ByteArray {
+        val opts = java.io.ByteArrayOutputStream()
+        fun opt(code: Int, v: ByteArray) { opts.write(code); opts.write(v.size); opts.write(v) }
+        fun ipb(a: Int) = ByteArray(4) { (a ushr (24 - 8 * it)).toByte() }
+        opt(53, byteArrayOf(type.toByte()))
+        opt(54, ipb(routerIp)); opt(1, ipb(Inet.ip("255.255.0.0"))); opt(3, ipb(routerIp)); opt(6, ipb(routerIp)); opt(51, ipb(lease))
+        opts.write(255)
+        val m = ByteArray(300)
+        m[0] = 2; m[1] = 1; m[2] = 6
+        Inet.put32(m, 4, xid); Inet.put32(m, 16, yiaddr); mac.copyInto(m, 28); Inet.put32(m, 236, 0x63825363)
+        opts.toByteArray().copyInto(m, 240)
+        val udp = Inet.udp(routerIp, Inet.LIMITED_BROADCAST, 67, 68, m)
+        return Inet.ethernet(Inet.BROADCAST_MAC, router, Inet.ETH_IPV4, Inet.ipv4(routerIp, Inet.LIMITED_BROADCAST, Inet.PROTO_UDP, 64, 1, udp))
+    }
+
+    private fun arpRequest(from: ByteArray, fromIp: Int, targetIp: Int): ByteArray {
+        val a = ByteArray(28)
+        Inet.put16(a, 0, 1); Inet.put16(a, 2, 0x0800); a[4] = 6; a[5] = 4; Inet.put16(a, 6, 1)
+        from.copyInto(a, 8); Inet.put32(a, 14, fromIp); Inet.put32(a, 24, targetIp)
+        return Inet.ethernet(Inet.BROADCAST_MAC, from, Inet.ETH_ARP, a)
+    }
+
+    private fun arpReply(from: ByteArray, fromIp: Int, to: ByteArray, toIp: Int): ByteArray {
+        val a = ByteArray(28)
+        Inet.put16(a, 0, 1); Inet.put16(a, 2, 0x0800); a[4] = 6; a[5] = 4; Inet.put16(a, 6, 2)
+        from.copyInto(a, 8); Inet.put32(a, 14, fromIp); to.copyInto(a, 18); Inet.put32(a, 24, toIp)
+        return Inet.ethernet(to, from, Inet.ETH_ARP, a)
+    }
+
+    @Test
+    fun `the internet checksum matches the textbook header`() {
+        val h = hex("450000730000400040110000c0a80001c0a800c7")
+        assertEquals(0xb861, Inet.checksum(h, 0, 20))
+        Inet.put16(h, 10, 0xb861)
+        assertEquals(0, Inet.checksum(h, 0, 20))
+    }
+
+    @Test
+    fun `addresses and multicast mapping`() {
+        assertEquals(Inet.ip("10.41.7.23"), 0x0a290717)
+        assertEquals("10.41.7.23", Inet.ipString(0x0a290717))
+        assertContentEquals(hex("01005e020301"), Inet.multicastMac(Inet.ip("239.2.3.1")))
+        assertContentEquals(hex("01005e020301"), Inet.multicastMac(Inet.ip("239.130.3.1"))) // the 24th bit is dropped
+        assertEquals(16, Inet.prefixOf(Inet.ip("255.255.0.0")))
+        assertEquals(0xFFFF0000.toInt(), Inet.mask(16))
+    }
+
+    @Test
+    fun `DHCP acquires an address, announces it, and renews halfway through the lease`() {
+        val r = Rig(us)
+        var configured: String? = null
+        r.host.onConfigured = { configured = it }
+        r.host.startDhcp()
+        val discover = r.ipFrames(Inet.PROTO_UDP).single()
+        assertContentEquals(Inet.BROADCAST_MAC, discover.copyOfRange(0, 6))
+        assertContentEquals(us, discover.copyOfRange(6, 12))
+        val d = udpPayload(discover)
+        assertEquals(1, d[0].toInt()) // BOOTREQUEST
+        assertContentEquals(us, d.copyOfRange(28, 34))
+        assertEquals(0x63825363, Inet.i32(d, 236))
+        assertEquals(53, d[240].toInt()); assertEquals(1, d[242].toInt()) // DHCPDISCOVER
+        val xid = Inet.i32(d, 4)
+        assertEquals(0x8000, Inet.u16(d, 10)) // asks for a broadcast reply
+
+        // an offer for someone else's transaction is ignored; ours is answered with a REQUEST for that address
+        r.host.onEthernet(dhcpReply(2, xid + 1, myIp, us))
+        assertEquals(1, r.ipFrames(Inet.PROTO_UDP).size)
+        r.host.onEthernet(dhcpReply(2, xid, myIp, us))
+        val request = udpPayload(r.ipFrames(Inet.PROTO_UDP).last())
+        assertEquals(3, request[242].toInt()) // DHCPREQUEST
+        assertEquals(HostStack.DhcpState.REQUESTING, r.host.dhcpState)
+
+        r.host.onEthernet(dhcpReply(5, xid, myIp, us, lease = 3600))
+        assertEquals(HostStack.DhcpState.BOUND, r.host.dhcpState)
+        assertEquals(myIp, r.host.ip); assertEquals(16, r.host.prefixLength); assertEquals(routerIp, r.host.gateway)
+        assertNotNull(configured)
+        val garp = r.ofType(Inet.ETH_ARP).last() // gratuitous ARP for our new address
+        assertEquals(myIp, Inet.i32(garp, 14 + 14)); assertEquals(myIp, Inet.i32(garp, 14 + 24))
+
+        // halfway through the lease it asks again, keeping its address
+        r.now = 1_799_999
+        r.host.tick()
+        assertEquals(HostStack.DhcpState.BOUND, r.host.dhcpState) // not yet
+        r.now = 1_800_000
+        r.host.tick()
+        assertEquals(HostStack.DhcpState.RENEWING, r.host.dhcpState)
+        val renew = udpPayload(r.ipFrames(Inet.PROTO_UDP).last())
+        assertEquals(myIp, Inet.i32(renew, 12)) // ciaddr
+        val xid2 = Inet.i32(renew, 4)
+        r.host.onEthernet(dhcpReply(5, xid2, myIp, us, lease = 3600))
+        assertEquals(HostStack.DhcpState.BOUND, r.host.dhcpState)
+        assertEquals(myIp, r.host.ip)
+    }
+
+    @Test
+    fun `DHCP keeps asking while nobody answers, and starts over after a refusal`() {
+        val r = Rig(us)
+        r.host.startDhcp()
+        repeat(3) { r.now += 3_000; r.host.tick() }
+        assertTrue(r.ipFrames(Inet.PROTO_UDP).size >= 3)
+        assertFalse(r.host.configured)
+        val xid = Inet.i32(udpPayload(r.ipFrames(Inet.PROTO_UDP).first()), 4)
+        r.host.onEthernet(dhcpReply(2, xid, myIp, us))
+        val xid2 = Inet.i32(udpPayload(r.ipFrames(Inet.PROTO_UDP).last()), 4)
+        r.host.onEthernet(dhcpReply(6, xid2, 0, us)) // NAK
+        assertEquals(HostStack.DhcpState.SELECTING, r.host.dhcpState)
+        assertEquals(1, Inet.u8(udpPayload(r.ipFrames(Inet.PROTO_UDP).last()), 242))
+    }
+
+    @Test
+    fun `a static address answers ARP and pings`() {
+        val r = Rig(us)
+        r.host.configureStatic(myIp, 16, routerIp)
+        assertEquals(myIp, r.host.ip)
+        r.sent.clear()
+
+        r.host.onEthernet(arpRequest(router, routerIp, myIp))
+        val reply = r.ofType(Inet.ETH_ARP).single()
+        assertContentEquals(router, reply.copyOfRange(0, 6))
+        assertEquals(2, Inet.u16(reply, 14 + 6))
+        assertContentEquals(us, reply.copyOfRange(14 + 8, 14 + 14))
+
+        r.sent.clear()
+        r.host.onEthernet(arpRequest(router, routerIp, Inet.ip("10.41.9.9"))) // not us
+        assertTrue(r.sent.isEmpty())
+
+        // an echo request from the router (its MAC was learned from the ARP request)
+        val echo = ByteArray(16).also { it[0] = 8; Inet.put16(it, 4, 0x1234); Inet.put16(it, 6, 1); it[8] = 0x55 }
+        Inet.put16(echo, 2, Inet.checksum(echo, 0, echo.size))
+        r.host.onEthernet(Inet.ethernet(us, router, Inet.ETH_IPV4, Inet.ipv4(routerIp, myIp, Inet.PROTO_ICMP, 64, 5, echo)))
+        val pong = r.ipFrames(Inet.PROTO_ICMP).single()
+        assertContentEquals(router, pong.copyOfRange(0, 6))
+        assertEquals(0, Inet.checksum(pong, 14, 20)) // valid header
+        val icmp = pong.copyOfRange(34, 34 + 16)
+        assertEquals(0, icmp[0].toInt()); assertEquals(0, Inet.checksum(icmp, 0, 16))
+        assertEquals(0x1234, Inet.u16(icmp, 4)); assertEquals(0x55, icmp[8].toInt())
+        assertEquals(routerIp, Inet.i32(pong, 14 + 16))
+    }
+
+    @Test
+    fun `ping resolves the next hop first and reports the round trip, or a timeout`() {
+        val r = Rig(us)
+        r.host.configureStatic(myIp, 16, routerIp)
+        r.sent.clear()
+        var rtt: Long? = -1
+        r.host.ping(routerIp) { rtt = it }
+        // the echo waits for the address resolution
+        assertTrue(r.ipFrames(Inet.PROTO_ICMP).isEmpty())
+        val req = r.ofType(Inet.ETH_ARP).single()
+        assertEquals(1, Inet.u16(req, 14 + 6)); assertEquals(routerIp, Inet.i32(req, 14 + 24))
+
+        r.now = 40
+        r.host.onEthernet(arpReply(router, routerIp, us, myIp))
+        val echo = r.ipFrames(Inet.PROTO_ICMP).single()
+        assertContentEquals(router, echo.copyOfRange(0, 6))
+        assertEquals(8, echo[34].toInt())
+
+        r.now = 95
+        val reply = echo.copyOfRange(34, echo.size).also { it[0] = 0; Inet.put16(it, 2, 0); Inet.put16(it, 2, Inet.checksum(it, 0, it.size)) }
+        r.host.onEthernet(Inet.ethernet(us, router, Inet.ETH_IPV4, Inet.ipv4(routerIp, myIp, Inet.PROTO_ICMP, 64, 6, reply)))
+        assertEquals(95L, rtt) // measured from the call, so the address resolution is included
+
+        // no answer: reported after the timeout
+        var second: Long? = -1
+        r.host.ping(routerIp, timeoutMs = 1000) { second = it }
+        r.now += 1001; r.host.tick()
+        assertNull(second)
+    }
+
+    @Test
+    fun `multicast UDP goes out with the group's link address, and joined groups are delivered`() {
+        val r = Rig(us)
+        r.host.configureStatic(myIp, 16, routerIp)
+        val got = ArrayList<HostStack.Udp>()
+        r.host.joinGroup(Inet.ip(Cot.SA_GROUP))
+        r.host.listen(Cot.SA_PORT) { got += it }
+        r.sent.clear()
+
+        assertTrue(r.host.sendUdp(Inet.ip(Cot.SA_GROUP), Cot.SA_PORT, 40000, "x".toByteArray()))
+        val f = r.ipFrames(Inet.PROTO_UDP).single()
+        assertContentEquals(hex("01005e020301"), f.copyOfRange(0, 6))
+        assertEquals(1, f[22].toInt()) // TTL 1: stays on the segment
+        assertEquals(Inet.ip(Cot.SA_GROUP), Inet.i32(f, 14 + 16))
+        assertEquals(0, Inet.checksum(f, 14, 20))
+
+        val cot = Cot.ping("probe-1", Instant.parse("2026-11-23T12:00:00Z"))
+        val udp = Inet.udp(Inet.ip("10.41.3.3"), Inet.ip(Cot.SA_GROUP), 4242, Cot.SA_PORT, cot)
+        val frame = Inet.ethernet(hex("01005e020301"), router, Inet.ETH_IPV4, Inet.ipv4(Inet.ip("10.41.3.3"), Inet.ip(Cot.SA_GROUP), Inet.PROTO_UDP, 1, 2, udp))
+        r.host.onEthernet(frame)
+        val d = got.single()
+        assertEquals(Inet.ip("10.41.3.3"), d.src); assertEquals(4242, d.srcPort)
+        assertEquals("t-x-c-t", Cot.parse(d.payload)!!.type)
+
+        // a group we did not join, and a port nobody listens on, are dropped
+        got.clear()
+        val other = Inet.udp(Inet.ip("10.41.3.3"), Inet.ip("239.9.9.9"), 1, Cot.SA_PORT, cot)
+        r.host.onEthernet(Inet.ethernet(Inet.multicastMac(Inet.ip("239.9.9.9")), router, Inet.ETH_IPV4, Inet.ipv4(Inet.ip("10.41.3.3"), Inet.ip("239.9.9.9"), Inet.PROTO_UDP, 1, 3, other)))
+        assertTrue(got.isEmpty())
+    }
+
+    @Test
+    fun `corrupt or fragmented packets are dropped`() {
+        val r = Rig(us)
+        r.host.configureStatic(myIp, 16, routerIp)
+        val got = ArrayList<HostStack.Udp>()
+        r.host.listen(9999) { got += it }
+        val udp = Inet.udp(routerIp, myIp, 1, 9999, byteArrayOf(1, 2, 3))
+        val good = Inet.ethernet(us, router, Inet.ETH_IPV4, Inet.ipv4(routerIp, myIp, Inet.PROTO_UDP, 64, 1, udp))
+        r.host.onEthernet(good)
+        assertEquals(1, got.size)
+
+        val bad = good.copyOf().also { it[14 + 8] = 1 } // TTL changed: header checksum no longer adds up
+        r.host.onEthernet(bad)
+        val frag = good.copyOf().also { it[14 + 6] = 0x20; Inet.put16(it, 14 + 10, 0); Inet.put16(it, 14 + 10, Inet.checksum(it, 14, 20)) } // more fragments
+        r.host.onEthernet(frag)
+        assertEquals(1, got.size)
+        assertTrue(r.host.describe().contains("rx.ip.badchecksum=1"))
+        assertTrue(r.host.describe().contains("rx.ip.fragment.dropped=1"))
+    }
+
+    @Test
+    fun `a TAK situational awareness event is recognised`() {
+        val xml = """<?xml version="1.0"?><event version="2.0" uid="ANDROID-abc" type="a-f-G-U-C" how="m-g" time="t" start="t" stale="t">
+            <point lat="38.8977" lon="-77.0365" hae="10.0" ce="9999999.0" le="9999999.0"/>
+            <detail><contact callsign="Cyan 1" endpoint="*:-1:stcp"/><__group name="Cyan" role="Team Member"/></detail></event>"""
+        val e = assertNotNull(Cot.parse(xml.toByteArray()))
+        assertEquals("ANDROID-abc", e.uid); assertEquals("a-f-G-U-C", e.type); assertEquals("Cyan 1", e.callsign)
+        assertEquals(38.8977, e.lat!!, 1e-9); assertEquals(-77.0365, e.lon!!, 1e-9)
+        assertNull(Cot.parse("hello".toByteArray()))
+        assertNull(Cot.parse("<event version=\"2.0\">".toByteArray())) // no uid
+    }
+}

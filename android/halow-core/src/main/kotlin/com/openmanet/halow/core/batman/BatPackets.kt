@@ -44,7 +44,7 @@ object Bat {
 
     const val ELP_HLEN = 16
     const val OGM2_HLEN = 20
-    const val BCAST_HLEN = 12
+    const val BCAST_HLEN = 14 // type, version, ttl, reserved, seqno, orig: batadv_bcast_packet
     const val UNICAST_HLEN = 10
     const val UNICAST_4ADDR_HLEN = 18
     const val UNICAST_TVLV_HLEN = 20

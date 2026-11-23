@@ -387,6 +387,11 @@ object HaLow {
                         beaconing = intent.getBooleanExtra("beaconing", true),
                     )
                 "mesh_status" -> MeshController.state.value.let { HaLowLog.line("mesh: $it") }
+                "mesh_ping" ->
+                    MeshController.ping(intent.getStringExtra("ip") ?: "")?.let {
+                      HaLowLog.line("mesh: $it")
+                    }
+                "mesh_probe" -> MeshController.probeTak()?.let { HaLowLog.line("mesh: $it") }
               }
             }
           }

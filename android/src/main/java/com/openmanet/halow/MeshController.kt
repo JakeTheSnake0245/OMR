@@ -9,6 +9,10 @@ import com.openmanet.halow.core.batman.MeshVifTransport
 import com.openmanet.halow.core.mesh.MeshData
 import com.openmanet.halow.core.mesh.MeshVif
 import com.openmanet.halow.core.mesh.WpasBridgeServer
+import com.openmanet.halow.core.net.Cot
+import com.openmanet.halow.core.net.HostStack
+import com.openmanet.halow.core.net.Inet
+import com.openmanet.halow.core.profile.Addressing
 import com.openmanet.halow.core.profile.MeshProfile
 import com.openmanet.halow.core.profile.WpaConfig
 import com.tailscale.ipn.App
@@ -68,9 +72,18 @@ object MeshController {
       val profile: MeshProfile,
       val vif: MeshVif,
       val node: BatmanNode,
+      val host: HostStack,
       val socket: LocalServerSocket,
       val conf: File,
   ) {
+    /**
+     * Work for the batman thread: the node and the host stack call into each other, so everything
+     * that touches them from outside (debug commands, later the UI) is run there, in order.
+     */
+    val commands = Channel<() -> Unit>(Channel.UNLIMITED)
+    var addressingStarted = false
+    val saSeen = HashSet<String>()
+
     /**
      * Data frames from the radio. They arrive on the thread that holds the radio's queue lock, and
      * the batman node sends (taking that lock) while holding its own: handing frames over through
@@ -129,13 +142,17 @@ object MeshController {
         }
     // the batman-adv leaf node rides on the mesh interface; its soft-interface MAC is derived from
     // the chip's
-    val node =
-        BatmanNode(
-            MeshVifTransport(vif),
-            MeshVifTransport.clientMacFor(vif.macAddress),
-            log = HaLowLog::line,
-        )
-    val r = Run(profile, vif, node, socket, conf)
+    val clientMac = MeshVifTransport.clientMacFor(vif.macAddress)
+    val node = BatmanNode(MeshVifTransport(vif), clientMac, log = HaLowLog::line)
+    // the phone's own IPv4 host on the mesh: addressing from the profile, TAK's SA group joined
+    val host = HostStack(clientMac, node::sendEthernet, log = HaLowLog::line)
+    node.ethernetSink = host::onEthernet
+    val r = Run(profile, vif, node, host, socket, conf)
+    host.joinGroup(Inet.ip(Cot.SA_GROUP))
+    host.listen(Cot.SA_PORT) { onSa(r, it) }
+    (profile.addressing as? Addressing.Static)?.let {
+      host.configureStatic(Inet.ip(it.address), it.prefixLength, it.gateway?.let(Inet::ip) ?: 0)
+    }
     vif.dataSink = { frame, _ -> r.frames.trySend(frame) }
     try {
       writePrivate(
@@ -240,9 +257,72 @@ object MeshController {
         r.node.onFrame(f)
         f = r.frames.tryReceive().getOrNull()
       }
-      if (r.vif.isRunning) r.node.tick()
+      var c = r.commands.tryReceive().getOrNull()
+      while (c != null) {
+        runCatching { c!!() }.onFailure { HaLowLog.line("mesh: command failed: ${it.message}") }
+        c = r.commands.tryReceive().getOrNull()
+      }
+      if (r.vif.isRunning) {
+        r.node.tick()
+        // ask for an address once there is somebody on the mesh to answer
+        if (
+            !r.addressingStarted &&
+                r.profile.addressing is Addressing.Dhcp &&
+                r.node.originatorMacs().isNotEmpty()
+        ) {
+          r.addressingStarted = true
+          r.host.startDhcp()
+        }
+        r.host.tick()
+      }
     }
     r.frames.close()
+  }
+
+  /** Situational awareness seen on the mesh: say so the first time each sender is heard. */
+  private fun onSa(r: Run, d: HostStack.Udp) {
+    val e = Cot.parse(d.payload) ?: return
+    if (r.saSeen.size < 64 && r.saSeen.add(e.uid)) {
+      HaLowLog.line(
+          "tak: ${e.type} from ${e.callsign ?: e.uid} (${Inet.ipString(d.src)}) over the mesh"
+      )
+    }
+  }
+
+  /** Echo request to [address] from the phone's mesh host; the result goes to the log. */
+  fun ping(address: String): String? {
+    val r = run ?: return "The mesh is not running."
+    val ip =
+        try {
+          Inet.ip(address)
+        } catch (e: IllegalArgumentException) {
+          return "Not an IPv4 address."
+        }
+    r.commands.trySend {
+      r.host.ping(ip) { rtt ->
+        HaLowLog.line("mesh: ping $address " + (if (rtt != null) "$rtt ms" else "timed out"))
+      }
+    }
+    return null
+  }
+
+  /**
+   * Sends one TAK connectivity probe (a CoT "t-x-c-t" event, which clients show nothing for) to the
+   * situational-awareness group, to see whether it crosses the mesh.
+   */
+  fun probeTak(): String? {
+    val r = run ?: return "The mesh is not running."
+    r.commands.trySend {
+      val ok =
+          r.host.sendUdp(
+              Inet.ip(Cot.SA_GROUP),
+              Cot.SA_PORT,
+              Cot.SA_PORT,
+              Cot.ping("openroute-probe-" + randomHex(4)),
+          )
+      HaLowLog.line("mesh: TAK probe " + if (ok) "sent" else "not sent (no address yet?)")
+    }
+    return null
   }
 
   private suspend fun watch(r: Run) {
@@ -257,7 +337,7 @@ object MeshController {
               if (up) Phase.RUNNING else Phase.STARTING,
               r.profile.name,
               if (up) "beaconing" else "waiting for the supplicant to join the mesh",
-              r.vif.stats.toString() + " " + r.node.describe(),
+              r.vif.stats.toString() + " " + r.node.describe() + " " + r.host.describe(),
               r.peers.sorted(),
           )
     }

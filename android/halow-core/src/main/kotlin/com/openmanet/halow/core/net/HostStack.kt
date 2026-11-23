@@ -1,0 +1,448 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+package com.openmanet.halow.core.net
+
+import java.io.ByteArrayOutputStream
+
+/**
+ * A small IPv4 host on the mesh's soft interface (the Ethernet side of the batman-adv node): ARP, a DHCP client
+ * (RFC 2131) with a static fallback, ICMP echo both ways, and UDP including multicast groups such as TAK's situational
+ * awareness address. It exists so the mesh can be exercised end to end without a VPN, and as the model for what the
+ * phone-side bridge must provide. No TCP, no IP fragmentation; frames that need either are counted and dropped.
+ *
+ * Frames in and out are Ethernet frames, exactly what bat0 would carry. All public methods are synchronized; callbacks
+ * run inside that lock, so keep them short.
+ */
+class HostStack(
+    val mac: ByteArray,
+    private val transmit: (ByteArray) -> Boolean,
+    private val nowMs: () -> Long = System::currentTimeMillis,
+    private val random: java.util.Random = java.util.Random(),
+    private val log: (String) -> Unit = {},
+    private val hostname: String = "openroute",
+) {
+    class Udp(val src: Int, val srcPort: Int, val dst: Int, val dstPort: Int, val payload: ByteArray)
+
+    enum class DhcpState { OFF, SELECTING, REQUESTING, BOUND, RENEWING }
+
+    @Volatile var ip = 0
+        private set
+
+    @Volatile var prefixLength = 0
+        private set
+
+    @Volatile var gateway = 0
+        private set
+
+    @Volatile var dns = 0
+        private set
+
+    @Volatile var dhcpState = DhcpState.OFF
+        private set
+
+    val configured: Boolean get() = ip != 0
+
+    /** Called with a description when an address is acquired. */
+    @Volatile var onConfigured: ((String) -> Unit)? = null
+
+    private val counters = java.util.concurrent.ConcurrentHashMap<String, java.util.concurrent.atomic.AtomicLong>()
+
+    private fun count(name: String) = counters.computeIfAbsent(name) { java.util.concurrent.atomic.AtomicLong() }.incrementAndGet()
+
+    private class ArpEntry(val mac: ByteArray, val expiresMs: Long)
+
+    private class Queued(val nextHop: Int, val packet: ByteArray, val deadlineMs: Long)
+
+    private class PendingPing(val sentMs: Long, val deadlineMs: Long, val done: (Long?) -> Unit)
+
+    private val arp = HashMap<Int, ArpEntry>()
+    private val lastArpRequest = HashMap<Int, Long>()
+    private val queued = ArrayList<Queued>()
+    private val listeners = HashMap<Int, (Udp) -> Unit>()
+    private val groups = HashSet<Int>()
+    private val pings = HashMap<Int, PendingPing>() // key: id shl 16 or seq
+    private var ipId = random.nextInt(0x10000)
+    private var pingSeq = 0
+
+    // DHCP client state
+    private var xid = 0
+    private var serverId = 0
+    private var offered = 0
+    private var dhcpSentMs = 0L
+    private var dhcpInterval = DHCP_RETRY_START_MS
+    private var leaseEndMs = 0L
+    private var renewAtMs = 0L
+
+    // --- configuration ------------------------------------------------------------------------------------------
+
+    @Synchronized
+    fun configureStatic(address: Int, prefix: Int, gw: Int = 0) {
+        dhcpState = DhcpState.OFF
+        apply(address, prefix, gw, 0, "static")
+    }
+
+    @Synchronized
+    fun startDhcp() {
+        if (dhcpState != DhcpState.OFF && dhcpState != DhcpState.BOUND) return
+        unconfigure()
+        beginDiscovery()
+    }
+
+    private fun apply(address: Int, prefix: Int, gw: Int, dnsServer: Int, how: String) {
+        val changed = address != ip
+        ip = address; prefixLength = prefix; gateway = gw; dns = dnsServer
+        val text = "${Inet.ipString(address)}/$prefix" +
+            (if (gw != 0) " via ${Inet.ipString(gw)}" else "") + (if (dnsServer != 0) " dns ${Inet.ipString(dnsServer)}" else "") + " ($how)"
+        log("host: address $text")
+        if (changed) {
+            // tell the neighbourhood who has the address (gratuitous ARP), which also refreshes bridges' tables
+            sendArp(1, Inet.BROADCAST_MAC, ByteArray(6), address, address)
+        }
+        onConfigured?.invoke(text)
+    }
+
+    private fun unconfigure() {
+        ip = 0; prefixLength = 0; gateway = 0; dns = 0
+    }
+
+    @Synchronized fun joinGroup(group: Int) { groups += group }
+
+    @Synchronized fun leaveGroup(group: Int) { groups -= group }
+
+    @Synchronized fun listen(port: Int, handler: (Udp) -> Unit) { listeners[port] = handler }
+
+    // --- clock --------------------------------------------------------------------------------------------------
+
+    @Synchronized
+    fun tick() {
+        val now = nowMs()
+        when (dhcpState) {
+            DhcpState.SELECTING, DhcpState.REQUESTING -> if (now - dhcpSentMs >= dhcpInterval) {
+                dhcpInterval = minOf(dhcpInterval * 2, DHCP_RETRY_MAX_MS)
+                if (dhcpState == DhcpState.REQUESTING) beginDiscovery() else sendDiscover()
+            }
+            DhcpState.BOUND -> if (now >= renewAtMs) {
+                dhcpState = DhcpState.RENEWING
+                xid = random.nextInt()
+                dhcpInterval = DHCP_RETRY_START_MS
+                sendRequest(renewing = true)
+            }
+            DhcpState.RENEWING -> {
+                if (now >= leaseEndMs) {
+                    log("host: lease expired")
+                    unconfigure()
+                    beginDiscovery()
+                } else if (now - dhcpSentMs >= dhcpInterval) {
+                    dhcpInterval = minOf(dhcpInterval * 2, DHCP_RETRY_MAX_MS)
+                    sendRequest(renewing = true)
+                }
+            }
+            DhcpState.OFF -> Unit
+        }
+        arp.values.removeAll { it.expiresMs <= now }
+        queued.removeAll { (it.deadlineMs <= now).also { dead -> if (dead) count("tx.arp.timeout") } }
+        val it = pings.iterator()
+        while (it.hasNext()) {
+            val (_, p) = it.next()
+            if (p.deadlineMs <= now) { it.remove(); p.done(null) }
+        }
+    }
+
+    // --- receive ------------------------------------------------------------------------------------------------
+
+    /** An Ethernet frame delivered by the mesh node for this host. */
+    @Synchronized
+    fun onEthernet(f: ByteArray) {
+        if (f.size < Inet.ETH_HLEN) return
+        when (Inet.u16(f, 12)) {
+            Inet.ETH_ARP -> onArp(f)
+            Inet.ETH_IPV4 -> onIpv4(f)
+            else -> count("rx.other")
+        }
+    }
+
+    private fun onArp(f: ByteArray) {
+        if (f.size < Inet.ETH_HLEN + 28) return
+        val o = Inet.ETH_HLEN
+        if (Inet.u16(f, o) != 1 || Inet.u16(f, o + 2) != Inet.ETH_IPV4 || Inet.u8(f, o + 4) != 6 || Inet.u8(f, o + 5) != 4) return
+        val op = Inet.u16(f, o + 6)
+        val senderMac = f.copyOfRange(o + 8, o + 14)
+        val senderIp = Inet.i32(f, o + 14)
+        val targetIp = Inet.i32(f, o + 24)
+        count("rx.arp")
+        if (senderIp != 0 && ip != 0 && sameSubnet(senderIp)) learn(senderIp, senderMac)
+        if (op == 1 && ip != 0 && targetIp == ip) {
+            sendArp(2, senderMac, senderMac, ip, senderIp)
+            count("tx.arp.reply")
+        }
+    }
+
+    private fun onIpv4(f: ByteArray) {
+        if (f.size < Inet.ETH_HLEN + Inet.IPV4_HLEN) return
+        val o = Inet.ETH_HLEN
+        val ihl = (Inet.u8(f, o) and 0xF) * 4
+        if (Inet.u8(f, o) shr 4 != 4 || ihl < Inet.IPV4_HLEN || f.size < o + ihl) { count("rx.ip.bad"); return }
+        val total = Inet.u16(f, o + 2)
+        if (total < ihl || o + total > f.size) { count("rx.ip.bad"); return }
+        if (Inet.checksum(f, o, ihl) != 0) { count("rx.ip.badchecksum"); return }
+        if (Inet.u16(f, o + 6) and 0x3FFF != 0) { count("rx.ip.fragment.dropped"); return }
+        val proto = Inet.u8(f, o + 9)
+        val src = Inet.i32(f, o + 12)
+        val dst = Inet.i32(f, o + 16)
+        val forUs = (ip != 0 && dst == ip) || dst == Inet.LIMITED_BROADCAST || (ip != 0 && dst == subnetBroadcast()) ||
+            (Inet.isMulticast(dst) && dst in groups)
+        // a DHCP reply can reach us before we have an address: it is addressed to our hardware address
+        val payload = f.copyOfRange(o + ihl, o + total)
+        if (!forUs && !(ip == 0 && proto == Inet.PROTO_UDP)) { count("rx.ip.notforus"); return }
+        count("rx.ip")
+        if (ip != 0 && src != 0 && sameSubnet(src) && !Inet.isMulticast(src)) learn(src, f.copyOfRange(6, 12))
+        when (proto) {
+            Inet.PROTO_ICMP -> onIcmp(src, dst, payload)
+            Inet.PROTO_UDP -> onUdp(src, dst, payload)
+            else -> count("rx.ip.proto.${proto}")
+        }
+    }
+
+    private fun onIcmp(src: Int, dst: Int, p: ByteArray) {
+        if (p.size < 8 || Inet.checksum(p, 0, p.size) != 0) { count("rx.icmp.bad"); return }
+        when (Inet.u8(p, 0)) {
+            8 -> if (dst == ip) { // echo request
+                count("rx.icmp.echo")
+                val reply = p.copyOf()
+                reply[0] = 0
+                Inet.put16(reply, 2, 0)
+                Inet.put16(reply, 2, Inet.checksum(reply, 0, reply.size))
+                sendIp(src, Inet.PROTO_ICMP, 64, reply)
+                count("tx.icmp.reply")
+            }
+            0 -> { // echo reply
+                val key = (Inet.u16(p, 4) shl 16) or Inet.u16(p, 6)
+                pings.remove(key)?.let { count("rx.icmp.reply"); it.done(nowMs() - it.sentMs) }
+            }
+            else -> count("rx.icmp.other")
+        }
+    }
+
+    private fun onUdp(src: Int, dst: Int, p: ByteArray) {
+        if (p.size < Inet.UDP_HLEN) return
+        val sport = Inet.u16(p, 0)
+        val dport = Inet.u16(p, 2)
+        val len = Inet.u16(p, 4)
+        if (len < Inet.UDP_HLEN || len > p.size) { count("rx.udp.bad"); return }
+        val data = p.copyOfRange(Inet.UDP_HLEN, len)
+        count("rx.udp")
+        if (sport == DHCP_SERVER_PORT && dport == DHCP_CLIENT_PORT) { onDhcp(data); return }
+        val forUs = (ip != 0 && dst == ip) || dst == Inet.LIMITED_BROADCAST || (Inet.isMulticast(dst) && dst in groups) ||
+            (ip != 0 && dst == subnetBroadcast())
+        if (!forUs) return
+        val h = listeners[dport]
+        if (h == null) { count("rx.udp.noport"); return }
+        h(Udp(src, sport, dst, dport, data))
+    }
+
+    // --- sending ------------------------------------------------------------------------------------------------
+
+    /** Sends [payload] as UDP from [srcPort]; multicast and broadcast go out with the matching link addresses. */
+    @Synchronized
+    fun sendUdp(dst: Int, dstPort: Int, srcPort: Int, payload: ByteArray, ttl: Int = if (Inet.isMulticast(dst)) 1 else 64): Boolean {
+        if (ip == 0) { count("tx.noaddress"); return false }
+        return sendIp(dst, Inet.PROTO_UDP, ttl, Inet.udp(ip, dst, srcPort, dstPort, payload))
+    }
+
+    /** Sends an ICMP echo request and calls [done] with the round trip in ms, or null after [timeoutMs]. */
+    @Synchronized
+    fun ping(dst: Int, size: Int = 32, timeoutMs: Long = 3000, done: (Long?) -> Unit): Boolean {
+        if (ip == 0) { count("tx.noaddress"); done(null); return false }
+        val id = random.nextInt(0x10000)
+        val seq = ++pingSeq and 0xFFFF
+        val msg = ByteArray(8 + size)
+        msg[0] = 8
+        Inet.put16(msg, 4, id); Inet.put16(msg, 6, seq)
+        for (i in 0 until size) msg[8 + i] = (i and 0xFF).toByte()
+        Inet.put16(msg, 2, Inet.checksum(msg, 0, msg.size))
+        val now = nowMs()
+        pings[(id shl 16) or seq] = PendingPing(now, now + timeoutMs, done)
+        count("tx.icmp.echo")
+        return sendIp(dst, Inet.PROTO_ICMP, 64, msg)
+    }
+
+    private fun sendIp(dst: Int, proto: Int, ttl: Int, payload: ByteArray): Boolean {
+        val src = if (ip != 0) ip else 0
+        val packet = Inet.ipv4(src, dst, proto, ttl, nextIpId(), payload)
+        return route(dst, packet)
+    }
+
+    private fun route(dst: Int, packet: ByteArray): Boolean {
+        val dstMac: ByteArray = when {
+            dst == Inet.LIMITED_BROADCAST || (ip != 0 && dst == subnetBroadcast()) -> Inet.BROADCAST_MAC
+            Inet.isMulticast(dst) -> Inet.multicastMac(dst)
+            else -> {
+                val nextHop = if (sameSubnet(dst)) dst else gateway
+                if (nextHop == 0) { count("tx.noroute"); return false }
+                val e = arp[nextHop]
+                if (e == null) {
+                    if (queued.size >= MAX_QUEUED) queued.removeAt(0)
+                    queued += Queued(nextHop, packet, nowMs() + ARP_WAIT_MS)
+                    requestArp(nextHop)
+                    return true
+                }
+                e.mac
+            }
+        }
+        return emit(dstMac, packet)
+    }
+
+    private fun emit(dstMac: ByteArray, ipPacket: ByteArray): Boolean {
+        count("tx.ip")
+        return transmit(Inet.ethernet(dstMac, mac, Inet.ETH_IPV4, ipPacket))
+    }
+
+    private fun learn(addr: Int, m: ByteArray) {
+        arp[addr] = ArpEntry(m.copyOf(), nowMs() + ARP_TTL_MS)
+        val it = queued.iterator()
+        while (it.hasNext()) {
+            val q = it.next()
+            if (q.nextHop == addr) { it.remove(); emit(m, q.packet) }
+        }
+    }
+
+    private fun requestArp(target: Int) {
+        val now = nowMs()
+        if (now - (lastArpRequest[target] ?: Long.MIN_VALUE / 2) < ARP_REQUEST_GAP_MS) return
+        lastArpRequest[target] = now
+        sendArp(1, Inet.BROADCAST_MAC, ByteArray(6), ip, target)
+        count("tx.arp.request")
+    }
+
+    private fun sendArp(op: Int, dstMac: ByteArray, targetMac: ByteArray, senderIp: Int, targetIp: Int) {
+        val a = ByteArray(28)
+        Inet.put16(a, 0, 1); Inet.put16(a, 2, Inet.ETH_IPV4); a[4] = 6; a[5] = 4; Inet.put16(a, 6, op)
+        mac.copyInto(a, 8); Inet.put32(a, 14, senderIp)
+        targetMac.copyInto(a, 18); Inet.put32(a, 24, targetIp)
+        transmit(Inet.ethernet(dstMac, mac, Inet.ETH_ARP, a))
+    }
+
+    private fun sameSubnet(a: Int): Boolean = ip != 0 && prefixLength > 0 && (a and Inet.mask(prefixLength)) == (ip and Inet.mask(prefixLength))
+
+    private fun subnetBroadcast(): Int = ip or Inet.mask(prefixLength).inv()
+
+    private fun nextIpId(): Int { ipId = (ipId + 1) and 0xFFFF; return ipId }
+
+    // --- DHCP client --------------------------------------------------------------------------------------------
+
+    private fun beginDiscovery() {
+        dhcpState = DhcpState.SELECTING
+        xid = random.nextInt()
+        dhcpInterval = DHCP_RETRY_START_MS
+        offered = 0; serverId = 0
+        sendDiscover()
+    }
+
+    private fun sendDiscover() {
+        dhcpSentMs = nowMs()
+        sendDhcp(1, ciaddr = 0, requested = 0, server = 0)
+        count("tx.dhcp.discover")
+    }
+
+    private fun sendRequest(renewing: Boolean) {
+        dhcpSentMs = nowMs()
+        if (renewing) sendDhcp(3, ciaddr = ip, requested = 0, server = 0)
+        else sendDhcp(3, ciaddr = 0, requested = offered, server = serverId)
+        count("tx.dhcp.request")
+    }
+
+    private fun sendDhcp(type: Int, ciaddr: Int, requested: Int, server: Int) {
+        val opts = ByteArrayOutputStream()
+        fun opt(code: Int, vararg v: Int) { opts.write(code); opts.write(v.size); v.forEach { opts.write(it) } }
+        opt(53, type)
+        opts.write(61); opts.write(7); opts.write(1); opts.write(mac)
+        opts.write(12); opts.write(hostname.length); opts.write(hostname.toByteArray())
+        if (requested != 0) { opts.write(50); opts.write(4); for (s in intArrayOf(24, 16, 8, 0)) opts.write((requested ushr s) and 0xFF) }
+        if (server != 0) { opts.write(54); opts.write(4); for (s in intArrayOf(24, 16, 8, 0)) opts.write((server ushr s) and 0xFF) }
+        opt(55, 1, 3, 6, 15, 28, 51, 54)
+        opts.write(255)
+        val m = ByteArray(maxOf(300, 240 + opts.size()))
+        m[0] = 1; m[1] = 1; m[2] = 6
+        Inet.put32(m, 4, xid)
+        Inet.put16(m, 10, 0x8000) // ask for a broadcast reply: the sender may not know a path to us yet
+        Inet.put32(m, 12, ciaddr)
+        mac.copyInto(m, 28)
+        Inet.put32(m, 236, DHCP_COOKIE)
+        opts.toByteArray().copyInto(m, 240)
+        val src = if (ciaddr != 0) ciaddr else 0
+        val udp = Inet.udp(src, Inet.LIMITED_BROADCAST, DHCP_CLIENT_PORT, DHCP_SERVER_PORT, m)
+        val pkt = Inet.ipv4(src, Inet.LIMITED_BROADCAST, Inet.PROTO_UDP, 64, nextIpId(), udp)
+        emit(Inet.BROADCAST_MAC, pkt)
+    }
+
+    private fun onDhcp(m: ByteArray) {
+        if (dhcpState == DhcpState.OFF || dhcpState == DhcpState.BOUND) return
+        if (m.size < 241 || Inet.u8(m, 0) != 2 || Inet.i32(m, 236) != DHCP_COOKIE || Inet.i32(m, 4) != xid) return
+        if (!m.copyOfRange(28, 34).contentEquals(mac)) return
+        val yiaddr = Inet.i32(m, 16)
+        var type = 0; var mask = 0; var router = 0; var dnsServer = 0; var lease = 0L; var server = 0
+        var o = 240
+        while (o < m.size) {
+            val code = Inet.u8(m, o)
+            if (code == 255) break
+            if (code == 0) { o++; continue }
+            if (o + 1 >= m.size) break
+            val len = Inet.u8(m, o + 1)
+            if (o + 2 + len > m.size) break
+            when (code) {
+                53 -> type = Inet.u8(m, o + 2)
+                1 -> if (len >= 4) mask = Inet.i32(m, o + 2)
+                3 -> if (len >= 4) router = Inet.i32(m, o + 2)
+                6 -> if (len >= 4) dnsServer = Inet.i32(m, o + 2)
+                51 -> if (len >= 4) lease = Inet.i32(m, o + 2).toLong() and 0xFFFFFFFFL
+                54 -> if (len >= 4) server = Inet.i32(m, o + 2)
+            }
+            o += 2 + len
+        }
+        count("rx.dhcp.$type")
+        when {
+            type == 2 && dhcpState == DhcpState.SELECTING && yiaddr != 0 -> {
+                offered = yiaddr; serverId = server
+                log("host: DHCP offer ${Inet.ipString(yiaddr)} from ${Inet.ipString(server)}")
+                dhcpState = DhcpState.REQUESTING
+                dhcpInterval = DHCP_RETRY_START_MS
+                sendRequest(renewing = false)
+            }
+            type == 5 && (dhcpState == DhcpState.REQUESTING || dhcpState == DhcpState.RENEWING) && yiaddr != 0 -> {
+                val seconds = if (lease == 0L || lease == 0xFFFFFFFFL) 86_400L else lease
+                val now = nowMs()
+                leaseEndMs = now + seconds * 1000
+                renewAtMs = now + seconds * 500
+                dhcpState = DhcpState.BOUND
+                val prefix = if (mask != 0) Inet.prefixOf(mask) else 24
+                if (yiaddr != ip) apply(yiaddr, prefix, router, dnsServer, "DHCP, lease ${seconds}s")
+                else { gateway = router; dns = dnsServer }
+            }
+            type == 6 -> { // NAK
+                log("host: DHCP refused the address")
+                unconfigure()
+                beginDiscovery()
+            }
+        }
+    }
+
+    // --- introspection ------------------------------------------------------------------------------------------
+
+    @Synchronized
+    fun describe(): String =
+        "host[ip=${if (ip != 0) Inet.ipString(ip) + "/" + prefixLength else "-"} dhcp=$dhcpState arp=${arp.size} " +
+            counters.entries.sortedBy { it.key }.joinToString(" ") { "${it.key}=${it.value.get()}" } + "]"
+
+    @Synchronized fun arpEntries(): Map<String, String> = arp.entries.associate { Inet.ipString(it.key) to Inet.macString(it.value.mac) }
+
+    companion object {
+        const val DHCP_SERVER_PORT = 67
+        const val DHCP_CLIENT_PORT = 68
+        private const val DHCP_COOKIE = 0x63825363
+        private const val DHCP_RETRY_START_MS = 3_000L
+        private const val DHCP_RETRY_MAX_MS = 12_000L
+        private const val ARP_TTL_MS = 120_000L
+        private const val ARP_WAIT_MS = 3_000L
+        private const val ARP_REQUEST_GAP_MS = 1_000L
+        private const val MAX_QUEUED = 16
+    }
+}
