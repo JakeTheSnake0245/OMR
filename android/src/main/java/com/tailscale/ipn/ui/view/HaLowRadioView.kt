@@ -2,22 +2,34 @@
 
 package com.tailscale.ipn.ui.view
 
+import android.content.ClipData
+import android.content.ClipDescription
+import android.content.ClipboardManager
+import android.content.Context
+import android.os.Build
+import android.os.PersistableBundle
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -28,126 +40,385 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
-import com.openmanet.halow.HaLowRadioStore
-import com.openmanet.halow.core.radio.RadioConfig
-import com.openmanet.halow.core.radio.S1gChannels
+import com.openmanet.halow.HaLowProfiles
+import com.openmanet.halow.MeshController
+import com.openmanet.halow.core.profile.Addressing
+import com.openmanet.halow.core.profile.BatmanAlgorithm
+import com.openmanet.halow.core.profile.DynamicPeering
+import com.openmanet.halow.core.profile.ImportException
+import com.openmanet.halow.core.profile.MeshProfile
+import com.openmanet.halow.core.profile.ProfileJson
+import com.openmanet.halow.core.s1g.S1gPlan
 import com.tailscale.ipn.R
 import com.tailscale.ipn.ui.util.Lists
 
 /**
- * HaLow radio settings for the LongWave-style USB dongle, laid out like OpenMANET's own radio page
- * (country, channel, bandwidth, mesh ID, SAE key, TX power, mesh RSSI threshold, beacon interval).
- *
- * These are stored now (SAE key encrypted) and are applied once the userspace driver can transmit
- * and receive; until then only the country has an effect (it picks the regulatory data out of the
- * BCF).
+ * Mesh profiles for the USB dongle: pick the active one, edit, import (JSON or a node's `uci show
+ * wireless`), export, and join / leave the mesh. Everything the radio uses is derived from the
+ * profile through the S1G channel plan, so the editor only offers choices that exist for the
+ * selected country and shows what they work out to.
  */
 @Composable
 fun HaLowRadioView(onBack: () -> Unit) {
   val context = LocalContext.current
-  val initial = remember { HaLowRadioStore.load(context) }
+  val profiles by HaLowProfiles.profilesFlow.collectAsState()
+  val activeId by HaLowProfiles.activeFlow.collectAsState()
+  val mesh by MeshController.state.collectAsState()
 
-  var country by remember { mutableStateOf(initial.country) }
-  var bandwidth by remember { mutableStateOf(initial.bandwidthMhz) }
-  var channel by remember { mutableStateOf(initial.channel) }
-  var meshId by remember { mutableStateOf(initial.meshId) }
-  var key by remember { mutableStateOf(HaLowRadioStore.saeKey()) }
-  var tx by remember { mutableStateOf(initial.txPowerDbm.toString()) }
-  var rssi by remember { mutableStateOf(initial.meshRssiThresholdDbm.toString()) }
-  var beacon by remember { mutableStateOf(initial.beaconIntervalTu.toString()) }
-  var forwarding by remember { mutableStateOf(initial.meshForwarding) }
-  var channelMenu by remember { mutableStateOf(false) }
-  var problems by remember { mutableStateOf<List<String>>(emptyList()) }
-  var saved by remember { mutableStateOf(false) }
+  var editing by remember { mutableStateOf<MeshProfile?>(null) }
+  var editingIsNew by remember { mutableStateOf(false) }
+  var showImport by remember { mutableStateOf(false) }
+  var exporting by remember { mutableStateOf<MeshProfile?>(null) }
+  var message by remember { mutableStateOf<String?>(null) }
+  var startError by remember { mutableStateOf<String?>(null) }
 
-  fun current() =
-      RadioConfig(
-          country = country.trim().uppercase(),
-          channel = channel,
-          bandwidthMhz = bandwidth,
-          meshId = meshId,
-          txPowerDbm = tx.trim().toIntOrNull() ?: -1,
-          meshRssiThresholdDbm = rssi.trim().toIntOrNull() ?: 0,
-          beaconIntervalTu = beacon.trim().toIntOrNull() ?: 0,
-          meshForwarding = forwarding,
-      )
-
-  val channels = S1gChannels.channelsFor(country, bandwidth)
+  val edited = editing
+  if (edited != null) {
+    ProfileEditor(
+        initial = edited,
+        isNew = editingIsNew,
+        onDone = { saved ->
+          editing = null
+          saved?.let { message = context.getString(R.string.halow_profile_saved, it.name) }
+        },
+    )
+    return
+  }
 
   Scaffold(topBar = { Header(R.string.halow_radio_title, onBack = onBack) }) { innerPadding ->
     LazyColumn(modifier = Modifier.padding(innerPadding)) {
-      item("note") {
-        SubtleText(stringResource(R.string.halow_radio_note))
-        SubtleText(stringResource(R.string.halow_radio_defaults_note))
+      item("note") { SubtleText(stringResource(R.string.halow_profiles_note)) }
+
+      item("mesh") {
+        Lists.MutedHeader(stringResource(R.string.halow_mesh_header))
+        val running =
+            mesh.phase != MeshController.Phase.STOPPED && mesh.phase != MeshController.Phase.FAILED
+        SubtleText(
+            buildString {
+              append(mesh.phase.name.lowercase())
+              mesh.profile?.let { append(" · $it") }
+              mesh.detail?.let { append(" · $it") }
+              if (mesh.peers.isNotEmpty()) append("\npeers: ${mesh.peers.joinToString()}")
+              mesh.stats?.let { append("\n$it") }
+            }
+        )
+        startError?.let { ErrorText(it) }
+        ButtonRow {
+          if (running) {
+            OutlinedButton(onClick = { MeshController.stop() }) {
+              Text(stringResource(R.string.halow_mesh_stop))
+            }
+          } else {
+            Button(
+                onClick = { startError = MeshController.start() },
+                enabled = activeId != null,
+            ) {
+              Text(stringResource(R.string.halow_mesh_start))
+            }
+          }
+        }
+        Lists.SectionDivider()
       }
 
-      item("band") {
-        Lists.MutedHeader(stringResource(R.string.halow_radio_band_header))
+      item("header") { Lists.MutedHeader(stringResource(R.string.halow_profiles_header)) }
+      if (profiles.isEmpty())
+          item("none") { SubtleText(stringResource(R.string.halow_profiles_none)) }
+      items(profiles, key = { it.id }) { p ->
+        ProfileRow(
+            profile = p,
+            active = p.id == activeId,
+            onUse = { HaLowProfiles.activeId = p.id },
+            onEdit = {
+              editing = p
+              editingIsNew = false
+            },
+            onExport = { exporting = p },
+            onDelete = { HaLowProfiles.delete(p.id) },
+        )
+      }
+      message?.let { m -> item("msg") { SubtleText(m) } }
+      item("actions") {
+        ButtonRow {
+          Button(
+              onClick = {
+                editing = newProfileTemplate()
+                editingIsNew = true
+              }
+          ) {
+            Text(stringResource(R.string.halow_profile_new))
+          }
+          OutlinedButton(onClick = { showImport = true }) {
+            Text(stringResource(R.string.halow_profile_import))
+          }
+        }
+      }
+    }
+  }
+
+  if (showImport) {
+    ImportDialog(
+        onDismiss = { showImport = false },
+        onImported = { text ->
+          showImport = false
+          message = text
+        },
+    )
+  }
+  exporting?.let { ExportDialog(it, onDismiss = { exporting = null }) }
+}
+
+/**
+ * A blank profile with the first valid channel for the default country; no network's values are
+ * assumed.
+ */
+private fun newProfileTemplate(): MeshProfile {
+  val country = "US"
+  val bw = S1gPlan.widths(country).first { it >= 2 }
+  return MeshProfile(
+      name = "",
+      meshId = "",
+      country = country,
+      channel = S1gPlan.channels(country, bw).first(),
+      opBwMhz = bw,
+      primBwMhz = 1,
+      prim1MhzIdx = 0,
+  )
+}
+
+@Composable
+private fun ProfileRow(
+    profile: MeshProfile,
+    active: Boolean,
+    onUse: () -> Unit,
+    onEdit: () -> Unit,
+    onExport: () -> Unit,
+    onDelete: () -> Unit,
+) {
+  val summary = runCatching {
+    val c = profile.resolve().channel
+    "${profile.meshId} · ${c.country} ch${c.channel} · ${c.opBwMhz} MHz · ${c.freqKhz / 1000.0} MHz"
+  }
+      .getOrDefault(profile.meshId)
+  Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)) {
+    Row(horizontalArrangement = Arrangement.SpaceBetween, modifier = Modifier.fillMaxWidth()) {
+      Text(profile.name, style = MaterialTheme.typography.titleMedium)
+      if (active) {
+        Text(
+            stringResource(R.string.halow_profile_active_tag),
+            color = MaterialTheme.colorScheme.primary,
+            style = MaterialTheme.typography.labelLarge,
+        )
+      }
+    }
+    Text(
+        summary,
+        style = MaterialTheme.typography.bodySmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+    )
+    Row(
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        modifier = Modifier.padding(top = 4.dp),
+    ) {
+      if (!active)
+          OutlinedButton(onClick = onUse) { Text(stringResource(R.string.halow_profile_use)) }
+      OutlinedButton(onClick = onEdit) { Text(stringResource(R.string.halow_profile_edit)) }
+      OutlinedButton(onClick = onExport) { Text(stringResource(R.string.halow_profile_export)) }
+      TextButton(onClick = onDelete) { Text(stringResource(R.string.halow_profile_delete)) }
+    }
+  }
+}
+
+@Composable
+private fun ImportDialog(onDismiss: () -> Unit, onImported: (String) -> Unit) {
+  val context = LocalContext.current
+  var text by remember { mutableStateOf("") }
+  var error by remember { mutableStateOf<String?>(null) }
+  AlertDialog(
+      onDismissRequest = onDismiss,
+      title = { Text(stringResource(R.string.halow_import_title)) },
+      text = {
+        Column {
+          Text(
+              stringResource(R.string.halow_import_hint),
+              style = MaterialTheme.typography.bodySmall,
+          )
+          OutlinedTextField(
+              value = text,
+              onValueChange = {
+                text = it
+                error = null
+              },
+              minLines = 6,
+              maxLines = 12,
+              modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
+          )
+          error?.let { ErrorText(it) }
+        }
+      },
+      confirmButton = {
+        TextButton(
+            enabled = text.isNotBlank(),
+            onClick = {
+              try {
+                val r = HaLowProfiles.importText(text)
+                val note = buildString {
+                  append(context.getString(R.string.halow_import_done, r.profile.name))
+                  if (!r.passwordImported)
+                      append(". ").append(context.getString(R.string.halow_import_no_password))
+                  r.warnings.forEach { append("\n").append(it) }
+                }
+                onImported(note)
+              } catch (e: ImportException) {
+                error = e.message
+              } catch (e: MeshProfile.Invalid) {
+                error = e.message
+              }
+            },
+        ) {
+          Text(stringResource(R.string.halow_import_action))
+        }
+      },
+      dismissButton = { TextButton(onClick = onDismiss) { Text(stringResource(R.string.cancel)) } },
+  )
+}
+
+@Composable
+private fun ExportDialog(profile: MeshProfile, onDismiss: () -> Unit) {
+  val context = LocalContext.current
+  var includePassword by remember { mutableStateOf(false) }
+  val hasPassword = remember { HaLowProfiles.password(profile.id) != null }
+  val json =
+      ProfileJson.export(profile, if (includePassword) HaLowProfiles.password(profile.id) else null)
+  AlertDialog(
+      onDismissRequest = onDismiss,
+      title = { Text(stringResource(R.string.halow_export_title)) },
+      text = {
+        Column {
+          if (hasPassword) {
+            Setting.Switch(
+                R.string.halow_export_include_pw,
+                isOn = includePassword,
+                onToggle = { includePassword = it },
+            )
+          }
+          Text(
+              json,
+              style = MaterialTheme.typography.bodySmall,
+              modifier = Modifier.padding(top = 8.dp),
+          )
+        }
+      },
+      confirmButton = {
+        TextButton(
+            onClick = {
+              val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+              val clip = ClipData.newPlainText("mesh profile", json)
+              if (includePassword && Build.VERSION.SDK_INT >= 33) {
+                clip.description.extras =
+                    PersistableBundle().apply {
+                      putBoolean(ClipDescription.EXTRA_IS_SENSITIVE, true)
+                    }
+              }
+              cm.setPrimaryClip(clip)
+              onDismiss()
+            }
+        ) {
+          Text(stringResource(R.string.halow_export_copy))
+        }
+      },
+      dismissButton = { TextButton(onClick = onDismiss) { Text(stringResource(R.string.cancel)) } },
+  )
+}
+
+@Composable
+private fun ProfileEditor(initial: MeshProfile, isNew: Boolean, onDone: (MeshProfile?) -> Unit) {
+  var name by remember { mutableStateOf(initial.name) }
+  var meshId by remember { mutableStateOf(initial.meshId) }
+  var password by remember { mutableStateOf("") }
+  var country by remember { mutableStateOf(initial.country) }
+  var bw by remember { mutableStateOf(initial.opBwMhz) }
+  var channel by remember { mutableStateOf(initial.channel) }
+  var primBw by remember { mutableStateOf(initial.primBwMhz) }
+  var primIdx by remember { mutableStateOf(initial.prim1MhzIdx) }
+  var beacon by remember { mutableStateOf(initial.beaconIntervalTu.toString()) }
+  var rssi by remember { mutableStateOf(initial.meshRssiThreshold.toString()) }
+  var maxLinks by remember { mutableStateOf(initial.maxPeerLinks.toString()) }
+  var tx by remember { mutableStateOf(initial.txPowerDbm?.toString() ?: "") }
+  var forwarding by remember { mutableStateOf(initial.forwarding) }
+  var mbca by remember { mutableStateOf(initial.mbca.config) }
+  var dyn by remember { mutableStateOf(initial.dynamicPeering.enabled) }
+  var dynMargin by remember { mutableStateOf(initial.dynamicPeering.rssiMargin.toString()) }
+  var algo by remember { mutableStateOf(initial.batmanAlgorithm) }
+  var pwe by remember { mutableStateOf(initial.saePwe) }
+  val staticInit = initial.addressing as? Addressing.Static
+  var useStatic by remember { mutableStateOf(staticInit != null) }
+  var ip by remember { mutableStateOf(staticInit?.address ?: "") }
+  var prefix by remember { mutableStateOf(staticInit?.prefixLength?.toString() ?: "16") }
+  var gateway by remember { mutableStateOf(staticInit?.gateway ?: "") }
+  var channelMenu by remember { mutableStateOf(false) }
+  var countryMenu by remember { mutableStateOf(false) }
+  var showErrors by remember { mutableStateOf(false) }
+  var showAdvanced by remember { mutableStateOf(false) }
+
+  fun build() =
+      initial.copy(
+          name = name.trim(),
+          meshId = meshId,
+          country = country,
+          channel = channel,
+          opBwMhz = bw,
+          primBwMhz = primBw,
+          prim1MhzIdx = primIdx,
+          beaconIntervalTu = beacon.toIntOrNull() ?: 0,
+          meshRssiThreshold = rssi.toIntOrNull() ?: 1,
+          maxPeerLinks = maxLinks.toIntOrNull() ?: 0,
+          txPowerDbm =
+              tx.trim().takeIf { it.isNotEmpty() }?.toIntOrNull() ?: if (tx.isBlank()) null else -1,
+          forwarding = forwarding,
+          mbca = initial.mbca.copy(config = mbca),
+          dynamicPeering =
+              DynamicPeering(
+                  dyn,
+                  dynMargin.toIntOrNull() ?: 0,
+                  initial.dynamicPeering.blacklistTimeoutS,
+              ),
+          batmanAlgorithm = algo,
+          saePwe = pwe,
+          addressing =
+              if (useStatic)
+                  Addressing.Static(
+                      ip.trim(),
+                      prefix.toIntOrNull() ?: 0,
+                      gateway.trim().ifEmpty { null },
+                  )
+              else Addressing.Dhcp,
+      )
+
+  val profile = build()
+  val problems =
+      profile.validate() +
+          if (isNew && password.isEmpty()) listOf("enter the SAE password") else emptyList()
+  val widths = S1gPlan.widths(country)
+  val channels = S1gPlan.channels(country, bw)
+  val hadPassword = remember { !isNew && HaLowProfiles.password(initial.id) != null }
+
+  Scaffold(topBar = { Header(R.string.halow_radio_title, onBack = { onDone(null) }) }) {
+      innerPadding ->
+    LazyColumn(modifier = Modifier.padding(innerPadding)) {
+      item("name") {
         FieldRow {
           OutlinedTextField(
-              value = country,
-              onValueChange = {
-                country = it.take(2).uppercase()
-                saved = false
-              },
-              label = { Text(stringResource(R.string.halow_radio_country)) },
+              name,
+              { name = it },
+              label = { Text(stringResource(R.string.halow_profile_name)) },
               singleLine = true,
               modifier = Modifier.weight(1f),
           )
         }
-        Row(
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
-        ) {
-          for (bw in S1gChannels.usBandwidthsMhz) {
-            FilterChip(
-                selected = bandwidth == bw,
-                onClick = {
-                  bandwidth = bw
-                  // keep the channel if it exists at this width, else pick the first one that does
-                  val ok = S1gChannels.find(country, channel, bw) != null
-                  if (!ok)
-                      S1gChannels.channelsFor(country, bw).firstOrNull()?.let {
-                        channel = it.number
-                      }
-                  saved = false
-                },
-                label = { Text("$bw MHz") },
-            )
-          }
-        }
-        Box(modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp)) {
-          OutlinedButton(onClick = { channelMenu = true }, enabled = channels.isNotEmpty()) {
-            Text(
-                S1gChannels.find(country, channel, bandwidth)?.label
-                    ?: stringResource(R.string.halow_radio_pick_channel)
-            )
-          }
-          DropdownMenu(expanded = channelMenu, onDismissRequest = { channelMenu = false }) {
-            channels.forEach { c ->
-              DropdownMenuItem(
-                  text = { Text(c.label) },
-                  onClick = {
-                    channel = c.number
-                    channelMenu = false
-                    saved = false
-                  },
-              )
-            }
-          }
-        }
-      }
-
-      item("mesh") {
-        Lists.SectionDivider()
-        Lists.MutedHeader(stringResource(R.string.halow_radio_mesh_header))
         FieldRow {
           OutlinedTextField(
-              value = meshId,
-              onValueChange = {
-                meshId = it
-                saved = false
-              },
+              meshId,
+              { meshId = it },
               label = { Text(stringResource(R.string.halow_radio_mesh_id)) },
               singleLine = true,
               modifier = Modifier.weight(1f),
@@ -155,11 +426,8 @@ fun HaLowRadioView(onBack: () -> Unit) {
         }
         FieldRow {
           OutlinedTextField(
-              value = key,
-              onValueChange = {
-                key = it
-                saved = false
-              },
+              value = password,
+              onValueChange = { password = it },
               label = { Text(stringResource(R.string.halow_radio_sae_key)) },
               singleLine = true,
               visualTransformation = PasswordVisualTransformation(),
@@ -167,86 +435,256 @@ fun HaLowRadioView(onBack: () -> Unit) {
               modifier = Modifier.weight(1f),
           )
         }
-        SubtleText(stringResource(R.string.halow_radio_key_help))
-        Setting.Switch(
-            R.string.halow_radio_forwarding,
-            subtitle = stringResource(R.string.halow_radio_forwarding_subtitle),
-            isOn = forwarding,
-            onToggle = {
-              forwarding = it
-              saved = false
-            },
+        SubtleText(
+            stringResource(
+                if (hadPassword) R.string.halow_profile_key_help_keep
+                else R.string.halow_profile_key_help_new
+            )
         )
       }
 
-      item("tuning") {
+      item("band") {
         Lists.SectionDivider()
-        Lists.MutedHeader(stringResource(R.string.halow_radio_tuning_header))
-        FieldRow {
-          NumberField(stringResource(R.string.halow_radio_tx), tx, Modifier.weight(1f)) {
-            tx = it
-            saved = false
+        Box(modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp)) {
+          OutlinedButton(onClick = { countryMenu = true }) {
+            Text("${stringResource(R.string.halow_radio_country)}: $country")
           }
-          NumberField(
-              stringResource(R.string.halow_radio_rssi),
-              rssi,
-              Modifier.weight(1f),
-              negative = true,
-          ) {
-            rssi = it
-            saved = false
+          DropdownMenu(expanded = countryMenu, onDismissRequest = { countryMenu = false }) {
+            S1gPlan.countries.forEach { cc ->
+              DropdownMenuItem(
+                  text = { Text(cc) },
+                  onClick = {
+                    country = cc
+                    countryMenu = false
+                    // keep what still exists in the new country, else the first valid choice
+                    if (bw !in S1gPlan.widths(cc)) bw = S1gPlan.widths(cc).first()
+                    if (channel !in S1gPlan.channels(cc, bw))
+                        channel = S1gPlan.channels(cc, bw).first()
+                  },
+              )
+            }
           }
         }
-        FieldRow {
-          NumberField(stringResource(R.string.halow_radio_beacon), beacon, Modifier.weight(1f)) {
-            beacon = it
-            saved = false
+        Lists.MutedHeader(stringResource(R.string.halow_profile_bandwidth))
+        ChipRow {
+          widths.forEach { w ->
+            FilterChip(
+                selected = bw == w,
+                onClick = {
+                  bw = w
+                  if (channel !in S1gPlan.channels(country, w))
+                      channel = S1gPlan.channels(country, w).first()
+                  if (primBw > w) primBw = w
+                  if (primIdx >= w) primIdx = 0
+                },
+                label = { Text("$w MHz") },
+            )
+          }
+        }
+        Box(modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp)) {
+          OutlinedButton(onClick = { channelMenu = true }, enabled = channels.isNotEmpty()) {
+            Text(
+                if (channel in channels)
+                    "${stringResource(R.string.halow_profile_channel)} $channel"
+                else stringResource(R.string.halow_radio_pick_channel)
+            )
+          }
+          DropdownMenu(expanded = channelMenu, onDismissRequest = { channelMenu = false }) {
+            channels.forEach { c ->
+              val mhz = S1gPlan.classFor(country, bw, c)?.centreKhz(c)?.let { it / 1000.0 }
+              DropdownMenuItem(
+                  text = { Text("$c  (${mhz ?: "?"} MHz)") },
+                  onClick = {
+                    channel = c
+                    channelMenu = false
+                  },
+              )
+            }
+          }
+        }
+        Lists.MutedHeader(stringResource(R.string.halow_profile_primary_width))
+        ChipRow {
+          listOf(1, 2)
+              .filter { it <= bw }
+              .forEach { w ->
+                FilterChip(
+                    selected = primBw == w,
+                    onClick = { primBw = w },
+                    label = { Text("$w MHz") },
+                )
+              }
+        }
+        Lists.MutedHeader(stringResource(R.string.halow_profile_primary_index))
+        ChipRow {
+          (0 until bw).forEach { i ->
+            FilterChip(selected = primIdx == i, onClick = { primIdx = i }, label = { Text("$i") })
+          }
+        }
+        runCatching { profile.resolve().channel }
+            .getOrNull()
+            ?.let { c ->
+              SubtleText(
+                  stringResource(
+                      R.string.halow_profile_derived,
+                      c.opClass,
+                      c.globalOpClass,
+                      "${c.freqKhz / 1000.0}",
+                      c.primaryChannel,
+                      c.primaryGlobalOpClass,
+                      c.fcBssBwBits,
+                  )
+              )
+            }
+      }
+
+      item("advanced") {
+        Lists.SectionDivider()
+        TextButton(
+            onClick = { showAdvanced = !showAdvanced },
+            modifier = Modifier.padding(horizontal = 8.dp),
+        ) {
+          Text(stringResource(R.string.halow_profile_advanced) + if (showAdvanced) " ▾" else " ▸")
+        }
+      }
+      if (showAdvanced) {
+        item("tuning") {
+          FieldRow {
+            NumberField(stringResource(R.string.halow_radio_beacon), beacon, Modifier.weight(1f)) {
+              beacon = it
+            }
+            NumberField(
+                stringResource(R.string.halow_profile_max_links),
+                maxLinks,
+                Modifier.weight(1f),
+            ) {
+              maxLinks = it
+            }
+          }
+          FieldRow {
+            NumberField(
+                stringResource(R.string.halow_radio_rssi),
+                rssi,
+                Modifier.weight(1f),
+                negative = true,
+            ) {
+              rssi = it
+            }
+            NumberField(stringResource(R.string.halow_profile_tx), tx, Modifier.weight(1f)) {
+              tx = it
+            }
+          }
+          Setting.Switch(
+              R.string.halow_radio_forwarding,
+              subtitle = stringResource(R.string.halow_radio_forwarding_subtitle),
+              isOn = forwarding,
+              onToggle = { forwarding = it },
+          )
+          Lists.MutedHeader(stringResource(R.string.halow_profile_mbca))
+          ChipRow {
+            // TBTT selection (bit 0) is mandatory: the radio firmware cannot beacon a mesh without
+            // it
+            listOf(1, 3).forEach { m ->
+              FilterChip(selected = mbca == m, onClick = { mbca = m }, label = { Text("$m") })
+            }
+          }
+          Setting.Switch(R.string.halow_profile_dyn_peering, isOn = dyn, onToggle = { dyn = it })
+          if (dyn) {
+            FieldRow {
+              NumberField(
+                  stringResource(R.string.halow_profile_dyn_margin),
+                  dynMargin,
+                  Modifier.weight(1f),
+              ) {
+                dynMargin = it
+              }
+            }
+          }
+          Lists.MutedHeader(stringResource(R.string.halow_profile_algo))
+          ChipRow {
+            BatmanAlgorithm.entries.forEach { a ->
+              FilterChip(
+                  selected = algo == a,
+                  onClick = { algo = a },
+                  label = { Text(a.name.replace('_', '-')) },
+              )
+            }
+          }
+          Lists.MutedHeader(stringResource(R.string.halow_profile_pwe))
+          ChipRow {
+            (0..2).forEach { v ->
+              FilterChip(selected = pwe == v, onClick = { pwe = v }, label = { Text("$v") })
+            }
+          }
+          Setting.Switch(
+              R.string.halow_profile_static,
+              subtitle = stringResource(R.string.halow_profile_static_subtitle),
+              isOn = useStatic,
+              onToggle = { useStatic = it },
+          )
+          if (useStatic) {
+            FieldRow {
+              OutlinedTextField(
+                  ip,
+                  { ip = it },
+                  label = { Text(stringResource(R.string.halow_profile_ip)) },
+                  singleLine = true,
+                  modifier = Modifier.weight(1f),
+              )
+            }
+            FieldRow {
+              NumberField(
+                  stringResource(R.string.halow_profile_prefix),
+                  prefix,
+                  Modifier.weight(1f),
+              ) {
+                prefix = it
+              }
+              OutlinedTextField(
+                  gateway,
+                  { gateway = it },
+                  label = { Text(stringResource(R.string.halow_profile_gateway)) },
+                  singleLine = true,
+                  modifier = Modifier.weight(2f),
+              )
+            }
           }
         }
       }
 
       item("actions") {
         Lists.SectionDivider()
-        problems.forEach { ErrorText(it) }
-        if (saved) SubtleText(stringResource(R.string.halow_radio_saved, current().summary()))
+        if (showErrors) problems.forEach { ErrorText(it) }
         ButtonRow {
           Button(
               onClick = {
-                val cfg = current()
-                val errs = cfg.validate(key.ifEmpty { null })
-                problems = errs
-                if (errs.isEmpty()) {
-                  HaLowRadioStore.save(context, cfg)
-                  HaLowRadioStore.setSaeKey(key)
-                  com.openmanet.halow.HaLow.setCountry(cfg.country)
-                  saved = true
+                if (problems.isNotEmpty()) {
+                  showErrors = true
                 } else {
-                  saved = false
+                  val p = build()
+                  HaLowProfiles.save(p)
+                  if (password.isNotEmpty()) HaLowProfiles.setPassword(p.id, password)
+                  if (HaLowProfiles.activeId == p.id)
+                      HaLowProfiles.activeId = p.id // re-apply the country
+                  onDone(p)
                 }
               }
           ) {
             Text(stringResource(R.string.save))
           }
-          OutlinedButton(
-              onClick = {
-                val d = RadioConfig()
-                country = d.country
-                bandwidth = d.bandwidthMhz
-                channel = d.channel
-                meshId = d.meshId
-                tx = d.txPowerDbm.toString()
-                rssi = d.meshRssiThresholdDbm.toString()
-                beacon = d.beaconIntervalTu.toString()
-                forwarding = d.meshForwarding
-                problems = emptyList()
-                saved = false
-              }
-          ) {
-            Text(stringResource(R.string.halow_radio_reset))
-          }
+          OutlinedButton(onClick = { onDone(null) }) { Text(stringResource(R.string.cancel)) }
         }
       }
     }
+  }
+}
+
+@Composable
+private fun ChipRow(content: @Composable androidx.compose.foundation.layout.RowScope.() -> Unit) {
+  Row(
+      horizontalArrangement = Arrangement.spacedBy(8.dp),
+      modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
+  ) {
+    content()
   }
 }
 

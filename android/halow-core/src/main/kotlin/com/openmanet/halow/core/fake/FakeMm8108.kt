@@ -69,6 +69,12 @@ class FakeMm8108(
     var corruptNextResponse = false
     var nextVif = 0
     var txPowerQdbm = 108 // 27 dBm
+    /** What GET_CAPABILITIES reports; the default is a typical 8 MHz-capable single-stream MM81xx. */
+    var capabilities = com.openmanet.halow.core.s1g.ChipCapabilities.of(
+        com.openmanet.halow.core.s1g.Cap.MHZ_2, com.openmanet.halow.core.s1g.Cap.MHZ_4, com.openmanet.halow.core.s1g.Cap.MHZ_8,
+        com.openmanet.halow.core.s1g.Cap.SGI, com.openmanet.halow.core.s1g.Cap.AMPDU, com.openmanet.halow.core.s1g.Cap.AMSDU,
+        com.openmanet.halow.core.s1g.Cap.STA_TYPE_NON_SENSOR, ampduMss = 4, maxAmpduExp = 3,
+    )
     /** Status word returned for commands the fake does not know. */
     var unknownCommandStatus = 0
 
@@ -351,6 +357,11 @@ class FakeMm8108(
             Cmd.ADD_INTERFACE -> { nextVif++; 0 to ByteArray(0) }
             Cmd.REMOVE_INTERFACE -> 0 to ByteArray(0)
             Cmd.SET_CHANNEL -> 0 to le32(txPowerQdbm) // power the firmware applied, in qdBm
+            Cmd.GET_CAPABILITIES -> 0 to capabilities.let { c ->
+                c.flags.fold(ByteArray(0)) { a, w -> a + le32(w) } +
+                    byteArrayOf(c.ampduMss.toByte(), c.beamformeeStsCapability.toByte(), c.numberSoundingDimensions.toByte(),
+                        c.maximumAmpduLengthExponent.toByte(), c.mmssOffset.toByte())
+            }
             else -> unknownCommandStatus to ByteArray(0)
         }
         // ADD_INTERFACE answers with the new vif id in the response header

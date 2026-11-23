@@ -39,10 +39,13 @@ fetch() {
   if [ ! -d "$BUILD/openssl-src/.git" ]; then
     git clone --quiet --depth 1 --branch "$OPENSSL_TAG" "$OPENSSL_URL" "$BUILD/openssl-src"
   fi
-  # Our driver registration patch (idempotent) and the driver source itself.
-  if ! git -C "$BUILD/hostap" apply --check -R "$HERE"/patches/0001-register-halow-driver.patch 2>/dev/null; then
-    git -C "$BUILD/hostap" apply "$HERE"/patches/0001-register-halow-driver.patch
-  fi
+  # Our patch set (idempotent): driver registration, plus the l2_packet stub keeping the radio's own address.
+  # Then the driver source itself.
+  for p in "$HERE"/patches/*.patch; do
+    if ! git -C "$BUILD/hostap" apply --check -R "$p" 2>/dev/null; then
+      git -C "$BUILD/hostap" apply "$p"
+    fi
+  done
   cp "$HERE/driver_halow.c" "$BUILD/hostap/src/drivers/driver_halow.c"
 }
 

@@ -53,6 +53,13 @@ android {
     compose = true
   }
 
+  packaging {
+    // libwpas_halow.so is wpa_supplicant, an executable rather than a loadable library. Android
+    // only allows an app to exec files under nativeLibraryDir, so native libs must be extracted at
+    // install time instead of being mapped straight out of the APK.
+    jniLibs { useLegacyPackaging = true }
+  }
+
   flavorDimensions += "version"
   namespace = "com.tailscale.ipn"
 

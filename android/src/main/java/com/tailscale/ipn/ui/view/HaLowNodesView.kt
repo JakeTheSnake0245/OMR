@@ -108,7 +108,7 @@ fun HaLowNodesView(onBack: () -> Unit, onOpen: (String) -> Unit) {
         ButtonRow {
           Button(
               onClick = {
-                editing = Node(id = UUID.randomUUID().toString(), name = "", host = "10.41.0.")
+                editing = Node(id = UUID.randomUUID().toString(), name = "", host = "")
                 isNew = true
               }
           ) {

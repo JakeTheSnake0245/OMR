@@ -21,9 +21,18 @@ import com.openmanet.halow.core.chip.FirmwareVariant
 import com.openmanet.halow.core.chip.HostTable
 import com.openmanet.halow.core.chip.MorseHw
 import com.openmanet.halow.core.hostif.IfType
+import com.openmanet.halow.core.hostif.QosDefaults
 import com.openmanet.halow.core.hostif.addInterface
+import com.openmanet.halow.core.hostif.configBeaconTimer
+import com.openmanet.halow.core.hostif.configBss
+import com.openmanet.halow.core.hostif.meshConfig
 import com.openmanet.halow.core.hostif.removeInterface
+import com.openmanet.halow.core.hostif.setBssid
 import com.openmanet.halow.core.hostif.setChannel
+import com.openmanet.halow.core.hostif.setQosParams
+import com.openmanet.halow.core.hostif.softMacStart
+import com.openmanet.halow.core.profile.MeshProfile
+import com.openmanet.halow.core.s1g.getCapabilities
 import com.openmanet.halow.core.usb.MorseUsbException
 import com.openmanet.halow.core.usb.UsbPermissionPolicy
 import com.openmanet.halow.core.usb.UsbPermissionPolicy.Trigger
@@ -197,6 +206,8 @@ object HaLow {
     app = application
     usb = app.getSystemService(Context.USB_SERVICE) as UsbManager
     store = FirmwareStore(app)
+    HaLowProfiles.init(app)
+    HaLowProfiles.active()?.let { store.country = it.country.uppercase() }
     trace.on = false
     val filter =
         IntentFilter().apply {
@@ -276,6 +287,33 @@ object HaLow {
     publishConfig()
   }
 
+  /** The running radio, for the mesh controller; null unless the firmware is up. */
+  fun runningHardware(): MorseHw? = session?.hw?.takeIf { _ui.value.phase == Phase.RUNNING }
+
+  /** Name of the firmware image the radio booted with (null until a boot has succeeded). */
+  @Volatile
+  var bootedFirmwareName: String? = null
+    private set
+
+  /** The country (regulatory data) the running firmware was booted with. */
+  @Volatile
+  var bootedCountry: String? = null
+    private set
+
+  /**
+   * Why the radio cannot be a mesh point right now, or null if it can: a mesh needs the softMAC
+   * firmware (the FullMAC image supports only station and monitor).
+   */
+  fun meshBlocker(): String? {
+    if (runningHardware() == null) return "The radio firmware is not running. Boot it first."
+    val fw = bootedFirmwareName ?: return "Unknown firmware."
+    val variant =
+        FirmwareVariant.entries.firstOrNull { it.suffix.isNotEmpty() && fw.contains(it.suffix) }
+    if (variant != null)
+        return "$fw is the ${variant.name} image; a mesh needs the softMAC firmware."
+    return null
+  }
+
   fun setHexTrace(on: Boolean) {
     trace.on = on
     publishConfig()
@@ -337,6 +375,18 @@ object HaLow {
                         intent.getIntExtra("secs", 20),
                     )
                 "status" -> HaLowLog.line("debug: ${_ui.value.phase} ${_ui.value.headline}")
+                // Create (or replace) a profile and make it active, without the settings screen.
+                "profile_add" -> debugAddProfile(intent)
+                "mesh" -> HaLowLog.line("mesh: ${MeshController.start() ?: "start requested"}")
+                "mesh_stop" -> MeshController.stop()
+                "vif_probe" ->
+                    probeVif(
+                        intent.getIntExtra("type", IfType.AP),
+                        meshStart = intent.getBooleanExtra("mesh_start", false),
+                        mbca = intent.getIntExtra("mbca", 0),
+                        beaconing = intent.getBooleanExtra("beaconing", true),
+                    )
+                "mesh_status" -> MeshController.state.value.let { HaLowLog.line("mesh: $it") }
               }
             }
           }
@@ -349,6 +399,86 @@ object HaLow {
         null,
         ContextCompat.RECEIVER_EXPORTED,
     )
+  }
+
+  /**
+   * Debug: bring up an interface of [type] (1 STA, 2 AP, 4 IBSS, 5 mesh) the way the mesh vif does
+   * and report how the firmware answers every step, then remove it. Shows whether a refusal is
+   * specific to one interface type.
+   */
+  private suspend fun probeVif(
+      type: Int,
+      meshStart: Boolean = false,
+      mbca: Int = 0,
+      beaconing: Boolean = true,
+  ) {
+    val hw = runningHardwareOrNull() ?: return HaLowLog.line("probe: radio not running")
+    val cmds = hw.commands ?: return
+    val mac = hw.extendedHostTable?.macAddress ?: return
+    val ch = HaLowProfiles.active()?.resolve()?.channel
+    withContext(Dispatchers.IO) {
+      fun step(name: String, block: () -> Unit) {
+        try {
+          block()
+          HaLowLog.line("probe[$type]: $name ok")
+        } catch (e: Exception) {
+          HaLowLog.line("probe[$type]: $name FAILED: ${e.message}")
+        }
+      }
+      step("softMacStart") { cmds.softMacStart(true) }
+      var vif = -1
+      step("add_interface") { vif = cmds.addInterface(mac, type) }
+      if (vif < 0) return@withContext
+      step("get_capabilities") { cmds.getCapabilities(vif) }
+      for (e in QosDefaults.MESH) step("qos aci ${e.aci}") { cmds.setQosParams(vif, e) }
+      ch?.let {
+        step("set_channel") {
+          cmds.setChannel(it.freqKhz * 1000, it.opBwMhz, it.primBwMhz, it.prim1MhzIdx)
+        }
+      }
+      step("bssid") { cmds.setBssid(vif, mac) }
+      step("bss_config") { cmds.configBss(vif, 1000, 1, 0) }
+      if (meshStart) {
+        step("MESH_CONFIG start mbca=$mbca beaconing=$beaconing") {
+          cmds.meshConfig(vif, true, beaconing, mbca, 25, 2048, 60_000)
+        }
+        Thread.sleep(3000) // let the firmware run; a stop notification shows in the log
+        step("MESH_CONFIG stop") { cmds.meshConfig(vif, false, false) }
+      } else {
+        step("beacon_timer on") { cmds.configBeaconTimer(vif, true) }
+        step("beacon_timer off") { cmds.configBeaconTimer(vif, false) }
+      }
+      step("remove_interface") { cmds.removeInterface(vif) }
+    }
+  }
+
+  private fun runningHardwareOrNull() = runningHardware()
+
+  /**
+   * adb: `--es name N --es mesh_id ID --es country US --ei channel 46 --ei bw 2 --ei prim_bw 1 --ei
+   * prim_idx 0 [--es password PW]`. Fields not given keep the profile defaults. Debug builds only.
+   */
+  private fun debugAddProfile(i: Intent) {
+    try {
+      val p =
+          MeshProfile(
+              id = i.getStringExtra("id") ?: java.util.UUID.randomUUID().toString(),
+              name = i.getStringExtra("name") ?: "debug profile",
+              meshId = i.getStringExtra("mesh_id") ?: "",
+              country = i.getStringExtra("country") ?: "US",
+              channel = i.getIntExtra("channel", 0),
+              opBwMhz = i.getIntExtra("bw", 0),
+              primBwMhz = i.getIntExtra("prim_bw", 1),
+              prim1MhzIdx = i.getIntExtra("prim_idx", 0),
+              txPowerDbm = if (i.hasExtra("tx")) i.getIntExtra("tx", 0) else null,
+          )
+      HaLowProfiles.save(p)
+      i.getStringExtra("password")?.let { HaLowProfiles.setPassword(p.id, it) }
+      HaLowProfiles.activeId = p.id
+      HaLowLog.line("profile '${p.name}' saved and active: ${p.resolve().channel}")
+    } catch (e: Exception) {
+      HaLowLog.line("profile_add failed: ${e.message}")
+    }
   }
 
   /**
@@ -584,7 +714,10 @@ object HaLow {
       HaLowLog.line("BCF ${it.name}: ${bcf?.size} bytes, crc32 0x%08x".format(bcf?.crc32 ?: 0))
     }
     bootBcfName = bcfFile?.name
-    return s.hw.boot(fw, bcf)
+    return s.hw.boot(fw, bcf).also {
+      bootedFirmwareName = fwFile.name
+      bootedCountry = store.country
+    }
   }
 
   @Volatile private var bootBcfName: String? = null

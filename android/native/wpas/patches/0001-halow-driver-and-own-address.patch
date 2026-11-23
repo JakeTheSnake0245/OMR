@@ -42,3 +42,18 @@ index 100d046..52d7e5a 100644
  ##### PURE AP DRIVERS
  
  ifdef CONFIG_DRIVER_ATHEROS
+diff --git a/src/l2_packet/l2_packet_none.c b/src/l2_packet/l2_packet_none.c
+index 6783d73..cb76dd4 100644
+--- a/src/l2_packet/l2_packet_none.c
++++ b/src/l2_packet/l2_packet_none.c
+@@ -76,6 +76,10 @@ struct l2_packet_data * l2_packet_init(
+ 	if (l2 == NULL)
+ 		return NULL;
+ 	os_strlcpy(l2->ifname, ifname, sizeof(l2->ifname));
++	/* wpa_supplicant takes its own address from here (wpa_supplicant_update_mac_addr); the stock stub
++	 * left it zero, so every frame addressed to the radio was rejected as "not our address". */
++	if (own_addr)
++		os_memcpy(l2->own_addr, own_addr, ETH_ALEN);
+ 	l2->rx_callback = rx_callback;
+ 	l2->rx_callback_ctx = rx_callback_ctx;
+ 	l2->l2_hdr = l2_hdr;

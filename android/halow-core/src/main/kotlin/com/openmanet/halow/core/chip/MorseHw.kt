@@ -8,6 +8,7 @@ package com.openmanet.halow.core.chip
 
 import com.openmanet.halow.core.hostif.CommandChannel
 import com.openmanet.halow.core.usb.MorseBus
+import com.openmanet.halow.core.usb.MorseUsbCommand
 import com.openmanet.halow.core.usb.MorseUsbException
 import com.openmanet.halow.core.yaps.YapsEngine
 import com.openmanet.halow.core.yaps.YapsTable
@@ -68,6 +69,22 @@ class MorseHw(
     /** Chip-to-host stop notification (IRQ bit 27) — the firmware is telling us it halted. */
     @Volatile
     var onHwStop: (() -> Unit)? = null
+
+    /**
+     * Beacon interrupt for a vif (INT1 bit 17 + vif id, hw.h:97-98): the firmware wants the next beacon for a
+     * mesh/AP interface (morse_beacon_irq_handle, beacon.c:538). Called from the interrupt pump thread.
+     */
+    @Volatile
+    var onBeaconIrq: ((vifId: Int) -> Unit)? = null
+    @Volatile
+    private var beaconIrqsEnabled = 0 // bit i = vif i
+
+    /** morse_beacon_irq_enable() (beacon.c:560). */
+    fun beaconIrqEnable(vifId: Int, enable: Boolean) {
+        require(vifId in 0 until BEACON_IRQ_COUNT) { "bad vif id $vifId" }
+        irqEnable(BEACON_IRQ_BASE + vifId, enable)
+        beaconIrqsEnabled = if (enable) beaconIrqsEnabled or (1 shl vifId) else beaconIrqsEnabled and (1 shl vifId).inv()
+    }
 
     private var chipWasReset = false
 
@@ -366,13 +383,39 @@ class MorseHw(
         for (b in 0 until 32) if (status and (1 shl b) != 0) irqStats.perBit[b]++
         if (status and (1 shl IRQ_HW_STOP_NOTIFICATION) != 0) {
             log("ERROR: chip raised HW STOP notification (firmware halted)")
+            // morse_hw_irq_handle schedules a coredump; its first line is the firmware's own stop string
+            runCatching { readCrashInfo() }.getOrNull()?.let { log("firmware stop info: $it") }
             onHwStop?.invoke()
         }
         // Acknowledge first, then let the chip interface read: anything that arrives after the status
         // read raises the interrupt again instead of being lost (upstream queues work after the clear).
         reg32Write(INT1_CLR, status)
         if (status and CHIP_IF_IRQ_MASK != 0) yaps?.onIrq(status)
+        // masked_status = (status & beacon_irqs_enabled) >> MORSE_INT_BEACON_BASE_NUM (beacon.c:538-556)
+        val beacons = (status ushr BEACON_IRQ_BASE) and beaconIrqsEnabled
+        if (beacons != 0) {
+            val cb = onBeaconIrq
+            if (cb != null) for (vif in 0 until BEACON_IRQ_COUNT) if (beacons and (1 shl vif) != 0) cb(vif)
+        }
         return status
+    }
+
+    /**
+     * The firmware's stop string, "<text>:<line> (hart:<n>)", from the crash-info regions its host table advertises
+     * (get_crash_info, coredump.c:229). Each region is `{le32 hart, le32 line, char text[]}`. Null if none holds one.
+     */
+    fun readCrashInfo(): String? {
+        for (loc in extendedHostTable?.crashInfo.orEmpty()) {
+            if (loc.len < 9) continue
+            val b = dmRead(loc.addr, loc.len)
+            val hart = MorseUsbCommand.getLe32(b, 0)
+            val line = MorseUsbCommand.getLe32(b, 4)
+            var end = 8
+            while (end < b.size && b[end] != 0.toByte()) end++
+            val text = String(b, 8, end - 8, Charsets.ISO_8859_1)
+            if (text.isNotEmpty() || line > 0) return "$text:$line (hart:$hart)"
+        }
+        return null
     }
 
     private var consecutiveIrqFailures = 0
@@ -587,6 +630,10 @@ class MorseHw(
 
         /** YAPS interrupts: FC_PKT_WAITING (bit 0) and FC_PACKET_FREED_UP (bit 1). */
         private const val CHIP_IF_IRQ_MASK = 0x3
+
+        /** Per-vif beacon interrupts: MORSE_INT_BEACON_VIF_MASK_ALL = GENMASK(24, 17) (hw.h:97-98). */
+        const val BEACON_IRQ_BASE = 17
+        const val BEACON_IRQ_COUNT = 8
 
         private const val MAX_EXT_TABLE = 64 * 1024
 
