@@ -244,6 +244,17 @@ class MainViewModel(private val appViewModel: AppViewModel) : IpnViewModel() {
     _requestVpnPermission.value = true
   }
 
+  /**
+   * OpenRoute: ask for Android's VPN permission and do nothing else. The mesh VPN needs it, but
+   * unlike [showVPNPermissionLauncherIfUnauthorized] this never starts the tailnet, so a phone
+   * whose tailnet is off or signed out stays that way until the person connects it.
+   */
+  fun requestVpnPermissionOnly() {
+    val vpnIntent = VpnService.prepare(App.get())
+    if (vpnIntent != null) vpnPermissionLauncher?.launch(vpnIntent)
+    else appViewModel.setVpnPrepared(true)
+  }
+
   fun showVPNPermissionLauncherIfUnauthorized() {
     val vpnIntent = VpnService.prepare(App.get())
     TSLog.d("VpnPermissions", "vpnIntent=$vpnIntent")

@@ -269,20 +269,52 @@ fun MainView(
               }
           Ipn.State.NoState -> StartingView()
           else -> {
-            ConnectView(
-                state,
-                isPrepared,
-                // If Tailscale is stopping, don't automatically restart; wait for user to take
-                // action (eg, if the user connected to another VPN).
-                state != Ipn.State.Stopping,
-                user,
-                { viewModel.toggleVpn(desiredState = !isOn) },
-                { viewModel.login() },
-                loginAtUrl,
-                netmap?.SelfNode,
-                { viewModel.showVPNPermissionLauncherIfUnauthorized() },
-                navigation.onNavigateToCustomControl,
-            )
+            // OpenRoute: the local mesh does not need the tailnet. Signed out or switched off
+            // with the mesh up, show the dashboard (with the way to connect) rather than only a
+            // login page. Nothing here starts the tailnet by itself: the banner is an offer, and
+            // the VPN permission the mesh VPN needs is asked for on its own (never connecting).
+            val localMesh by com.tailscale.ipn.mesh.MeshRouter.status.collectAsState()
+            if (localMesh.linkUp &&
+                (state == Ipn.State.NeedsLogin || state == Ipn.State.Stopped)) {
+              val permitted =
+                  remember(state, isPrepared) {
+                    android.net.VpnService.prepare(com.tailscale.ipn.App.get()) == null
+                  }
+              OpsDashboard(
+                  viewModel = viewModel,
+                  onNavigateToDevices = navigation.onNavigateToDevices,
+                  onNavigateToMesh = navigation.onNavigateToMesh,
+                  onNavigateToHaLow = navigation.onNavigateToHaLow,
+                  banner = {
+                    if (!permitted) {
+                      VpnPermissionBanner { viewModel.requestVpnPermissionOnly() }
+                    } else {
+                      TailnetBanner(
+                          needsLogin = state == Ipn.State.NeedsLogin,
+                          onAction = {
+                            if (state == Ipn.State.NeedsLogin) viewModel.login()
+                            else viewModel.toggleVpn(desiredState = true)
+                          },
+                      )
+                    }
+                  },
+              )
+            } else {
+              ConnectView(
+                  state,
+                  isPrepared,
+                  // If Tailscale is stopping, don't automatically restart; wait for user to take
+                  // action (eg, if the user connected to another VPN).
+                  state != Ipn.State.Stopping,
+                  user,
+                  { viewModel.toggleVpn(desiredState = !isOn) },
+                  { viewModel.login() },
+                  loginAtUrl,
+                  netmap?.SelfNode,
+                  { viewModel.showVPNPermissionLauncherIfUnauthorized() },
+                  navigation.onNavigateToCustomControl,
+              )
+            }
           }
         }
       }

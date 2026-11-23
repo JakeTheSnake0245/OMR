@@ -127,6 +127,8 @@ fun MeshView(
   var gateway by remember { mutableStateOf(prefs.getString(MeshRouter.KEY_GATEWAY, "")!!) }
   var autoMesh by remember { mutableStateOf(prefs.getBoolean(MeshRouter.KEY_AUTO_START, true)) }
   var localVpn by remember { mutableStateOf(prefs.getBoolean(MeshRouter.KEY_LOCAL_VPN, true)) }
+  // Everything below the link choice is for setting a network up, not for using one: collapsed.
+  var showAdvanced by remember { mutableStateOf(false) }
   var offlineMap by remember { mutableStateOf(MeshRouter.offlineMapEnabled(context)) }
   var offlineMapWiped by remember { mutableStateOf(false) }
 
@@ -161,14 +163,15 @@ fun MeshView(
       item("status") {
         Lists.MutedHeader(stringResource(R.string.mesh_status_header))
         val routing = status.linkUp && status.routes.isNotEmpty()
-        StatusRow(
+        // The router row, host probe, packet counters and raw dial errors are for debug builds.
+        if (com.tailscale.ipn.BuildConfig.DEBUG) StatusRow(
             stringResource(R.string.mesh_status_router),
             if (routing) "Routing ${status.routes.joinToString()}"
             else if (status.enabled) "waiting for mesh link" else "off",
             if (routing) statusGreen else statusGrey,
         )
         StatusRow(
-            stringResource(R.string.mesh_status_link, linkModeLabel(status.linkMode)),
+            stringResource(R.string.mesh_status_link),
             status.linkDetail,
             if (status.linkUp) statusGreen else statusGrey,
         )
@@ -181,7 +184,7 @@ fun MeshView(
               else -> statusGreen
             },
         )
-        status.meshHostStatus?.let {
+        status.meshHostStatus?.takeIf { com.tailscale.ipn.BuildConfig.DEBUG }?.let {
           StatusRow(
               stringResource(R.string.mesh_status_host),
               it,
@@ -192,7 +195,7 @@ fun MeshView(
               },
           )
         }
-        Text(
+        if (com.tailscale.ipn.BuildConfig.DEBUG) Text(
             "→ mesh ${counters.toMesh}    ← mesh ${counters.fromMesh}" +
                 if (counters.toInternet > 0) "    → cellular ${counters.toInternet}" else "",
             fontFamily = FontFamily.Monospace,
@@ -201,7 +204,9 @@ fun MeshView(
         )
         status.error?.let { ErrorText(it) }
         status.vpnWarning?.let { ErrorText(it) }
-        if (counters.dialErrors > 0 && counters.lastDialError.isNotEmpty()) {
+        if (com.tailscale.ipn.BuildConfig.DEBUG &&
+            counters.dialErrors > 0 &&
+            counters.lastDialError.isNotEmpty()) {
           Text(
               stringResource(R.string.mesh_last_error, counters.lastDialError),
               style = MaterialTheme.typography.bodySmall,
@@ -375,7 +380,20 @@ fun MeshView(
         )
       }
 
+      item("advanced") {
+        Lists.SectionDivider()
+        NavRow(
+            stringResource(R.string.mesh_advanced),
+            stringResource(
+                if (showAdvanced) R.string.mesh_advanced_hide else R.string.mesh_advanced_subtitle
+            ),
+        ) {
+          showAdvanced = !showAdvanced
+        }
+      }
+
       item("subnets") {
+        if (!showAdvanced) return@item
         Lists.SectionDivider()
         Lists.MutedHeader(stringResource(R.string.mesh_subnets_header))
         Setting.Switch(
@@ -491,6 +509,7 @@ fun MeshView(
       }
 
       item("offlineMap") {
+        if (!showAdvanced) return@item
         Lists.SectionDivider()
         Lists.MutedHeader(stringResource(R.string.mesh_offline_map_header))
         Setting.Switch(
@@ -523,6 +542,7 @@ fun MeshView(
       }
 
       item("rescue") {
+        if (!showAdvanced) return@item
         Lists.SectionDivider()
         Lists.MutedHeader(stringResource(R.string.mesh_internet_header))
         Setting.Switch(
@@ -576,6 +596,7 @@ fun MeshView(
       }
 
       item("alwaysOn") {
+        if (!showAdvanced) return@item
         Lists.SectionDivider()
         Setting.Text(
             R.string.mesh_always_on,

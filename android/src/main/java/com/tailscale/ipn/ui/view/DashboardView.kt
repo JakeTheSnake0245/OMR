@@ -23,6 +23,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
+import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -35,6 +36,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -47,8 +49,10 @@ import com.tailscale.ipn.ui.model.Ipn
 import com.tailscale.ipn.ui.viewModel.MainViewModel
 
 /**
- * OpenRoute's main screen while connected: one status tile per link. Tailnet devices (and their
- * addresses) are one tap away on [DevicesView] rather than listed on the front page.
+ * OpenRoute's main screen: a one-line verdict, then one status tile per layer, from the radio up.
+ * The local mesh is what matters in the field, so it comes first and does not depend on the
+ * tailnet; the tailnet (its devices one tap away on [DevicesView]) is the reach on top. [banner]
+ * sits above the tiles, for something the person can act on.
  */
 @Composable
 fun OpsDashboard(
@@ -56,30 +60,53 @@ fun OpsDashboard(
     onNavigateToDevices: () -> Unit,
     onNavigateToMesh: () -> Unit,
     onNavigateToHaLow: () -> Unit,
+    banner: (@Composable () -> Unit)? = null,
 ) {
   val halow by com.openmanet.halow.HaLow.ui.collectAsState()
   val netmap by viewModel.netmap.collectAsState()
   val mesh by MeshRouter.status.collectAsState()
+  val meshHost by com.openmanet.halow.MeshController.state.collectAsState()
   val state by viewModel.ipnState.collectAsState()
   val reachingServer = state != Ipn.State.Running
+  val longwave = mesh.linkMode == MeshRouter.LinkMode.LONGWAVE
 
   Column(
       modifier = Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(16.dp),
       verticalArrangement = Arrangement.spacedBy(12.dp),
   ) {
+    val (headline, summary, summaryColor) = summaryFor(mesh, halow, meshHost, !reachingServer)
+    SummaryCard(headline, summary, summaryColor)
+    banner?.invoke()
     SectionLabel(stringResource(R.string.dash_links))
 
-    val peers = netmap?.Peers.orEmpty().filter { !it.isMullvadNode }
-    val online = peers.count { it.Online == true }
-    StatusTile(
-        label = stringResource(R.string.dash_tailnet),
-        value = stringResource(if (reachingServer) R.string.dash_offline else R.string.dash_secure),
-        detail =
-            if (reachingServer) stringResource(R.string.dash_last_known, peers.size)
-            else stringResource(R.string.dash_devices_online, online, peers.size),
-        color = if (reachingServer) statusAmber else statusGreen,
-        onClick = onNavigateToDevices,
-    )
+    if (longwave) {
+      StatusTile(
+          label = stringResource(R.string.dash_halow),
+          value =
+              stringResource(
+                  when (halow.phase) {
+                    com.openmanet.halow.HaLow.Phase.RUNNING -> R.string.dash_radio_ready
+                    com.openmanet.halow.HaLow.Phase.BOOTING,
+                    com.openmanet.halow.HaLow.Phase.READY,
+                    com.openmanet.halow.HaLow.Phase.PROBING -> R.string.dash_radio_starting
+                    com.openmanet.halow.HaLow.Phase.PERMISSION -> R.string.dash_radio_permission
+                    com.openmanet.halow.HaLow.Phase.FAILED -> R.string.dash_radio_fault
+                    com.openmanet.halow.HaLow.Phase.NO_DEVICE -> R.string.dash_radio_none
+                  }
+              ),
+          detail =
+              when (halow.phase) {
+                com.openmanet.halow.HaLow.Phase.NO_DEVICE ->
+                    stringResource(R.string.dash_radio_plug_in)
+                com.openmanet.halow.HaLow.Phase.PERMISSION ->
+                    stringResource(R.string.dash_radio_allow_usb)
+                // "MM8108B2 (0x0809)": the chip name, without the hardware id after it.
+                else -> halow.boot?.chip?.substringBefore(" (") ?: halow.headline
+              },
+          color = haLowColor(halow.phase),
+          onClick = onNavigateToHaLow,
+      )
+    }
 
     val meshValue =
         when {
@@ -89,35 +116,48 @@ fun OpsDashboard(
           mesh.linkUp -> R.string.dash_link_up
           else -> R.string.dash_no_link
         }
+    val resources = LocalContext.current.resources
     StatusTile(
         label = stringResource(R.string.dash_mesh),
         value = stringResource(meshValue),
         detail =
-            if (mesh.routes.isNotEmpty())
+            if (longwave && meshHost.address != null)
+                listOfNotNull(
+                        meshHost.address,
+                        meshHost.peers.size
+                            .takeIf { it > 0 }
+                            ?.let { resources.getQuantityString(R.plurals.dash_sum_nodes, it, it) },
+                    )
+                    .joinToString(" · ")
+            else if (mesh.routes.isNotEmpty())
                 "${linkModeLabel(mesh.linkMode)} · ${mesh.routes.joinToString()}"
             else mesh.linkDetail.replaceFirstChar { it.uppercase() },
         color = meshColor(mesh),
         onClick = onNavigateToMesh,
     )
 
+    val peers = netmap?.Peers.orEmpty().filter { !it.isMullvadNode }
+    val online = peers.count { it.Online == true }
     StatusTile(
-        label = stringResource(R.string.dash_halow),
+        label = stringResource(R.string.dash_tailnet),
         value =
-            when (halow.phase) {
-              com.openmanet.halow.HaLow.Phase.RUNNING -> "Running"
-              com.openmanet.halow.HaLow.Phase.BOOTING -> "Booting"
-              com.openmanet.halow.HaLow.Phase.READY -> "Ready"
-              com.openmanet.halow.HaLow.Phase.PROBING -> "Probing"
-              com.openmanet.halow.HaLow.Phase.PERMISSION -> "Permission"
-              com.openmanet.halow.HaLow.Phase.FAILED -> "Fault"
-              com.openmanet.halow.HaLow.Phase.NO_DEVICE -> "No dongle"
-            },
+            stringResource(
+                when {
+                  !reachingServer -> R.string.dash_secure
+                  state == Ipn.State.NeedsLogin -> R.string.dash_tailnet_signed_out
+                  state == Ipn.State.Stopped -> R.string.dash_tailnet_off
+                  else -> R.string.dash_offline
+                }
+            ),
         detail =
-            halow.boot?.let { "${it.chip} · ABI ${it.commandAbi}" }
-                ?: halow.detail
-                ?: halow.headline,
-        color = haLowColor(halow.phase),
-        onClick = onNavigateToHaLow,
+            when {
+              !reachingServer -> stringResource(R.string.dash_devices_online, online, peers.size)
+              state == Ipn.State.NeedsLogin || state == Ipn.State.Stopped ->
+                  stringResource(R.string.dash_tailnet_local_ok)
+              else -> stringResource(R.string.dash_last_known, peers.size)
+            },
+        color = if (reachingServer) statusAmber else statusGreen,
+        onClick = onNavigateToDevices,
     )
 
     val internetDown = mesh.internet.startsWith("none") || mesh.internet.contains("no internet")
@@ -144,6 +184,163 @@ fun OpsDashboard(
             },
         onClick = onNavigateToMesh,
     )
+  }
+}
+
+/**
+ * The one-line verdict for the top card: headline, a line of detail and its colour. It is about the
+ * local mesh first, because that is what has to work in the field; the tailnet is only mentioned.
+ */
+@Composable
+private fun summaryFor(
+    mesh: MeshRouter.Status,
+    halow: com.openmanet.halow.HaLow.UiState,
+    meshHost: com.openmanet.halow.MeshController.State,
+    tailnetUp: Boolean,
+): Triple<String, String, Color> {
+  val resources = LocalContext.current.resources
+  val longwave = mesh.linkMode == MeshRouter.LinkMode.LONGWAVE
+  val tailnet =
+      stringResource(if (tailnetUp) R.string.dash_sum_tailnet_on else R.string.dash_sum_tailnet_off)
+  val error = mesh.error
+  val working =
+      mesh.enabled && mesh.linkUp && mesh.routes.isNotEmpty() && mesh.meshHostAlive != false
+  val phase = halow.phase
+  return when {
+    !mesh.enabled ->
+        Triple(
+            stringResource(R.string.dash_sum_off),
+            stringResource(R.string.dash_sum_off_detail),
+            statusGrey,
+        )
+    error != null -> Triple(stringResource(R.string.dash_sum_attention), error, statusRed)
+    working -> {
+      val nodes = meshHost.peers.size
+      val parts =
+          listOfNotNull(
+              if (longwave && nodes > 0)
+                  resources.getQuantityString(R.plurals.dash_sum_nodes, nodes, nodes)
+              else null,
+              tailnet,
+          )
+      Triple(stringResource(R.string.dash_sum_working), parts.joinToString(" · "), statusGreen)
+    }
+    longwave && phase == com.openmanet.halow.HaLow.Phase.NO_DEVICE ->
+        Triple(
+            stringResource(R.string.dash_sum_no_radio),
+            stringResource(R.string.dash_radio_plug_in),
+            statusGrey,
+        )
+    longwave && phase == com.openmanet.halow.HaLow.Phase.PERMISSION ->
+        Triple(
+            stringResource(R.string.dash_sum_permission),
+            stringResource(R.string.dash_radio_allow_usb),
+            statusAmber,
+        )
+    longwave && phase == com.openmanet.halow.HaLow.Phase.FAILED ->
+        Triple(stringResource(R.string.dash_sum_radio_fault), halow.headline, statusRed)
+    longwave && phase != com.openmanet.halow.HaLow.Phase.RUNNING ->
+        Triple(stringResource(R.string.dash_sum_radio_starting), "", statusAmber)
+    else -> Triple(stringResource(R.string.dash_sum_joining), tailnet, statusAmber)
+  }
+}
+
+/** The big card at the top of the main screen: how things are, in one sentence. */
+@Composable
+private fun SummaryCard(headline: String, detail: String, color: Color) {
+  val shape = RoundedCornerShape(16.dp)
+  Row(
+      modifier =
+          Modifier.fillMaxWidth()
+              .clip(shape)
+              .background(color.copy(alpha = 0.14f))
+              .border(1.dp, color.copy(alpha = 0.55f), shape)
+              .padding(horizontal = 18.dp, vertical = 20.dp),
+      verticalAlignment = Alignment.CenterVertically,
+  ) {
+    Box(Modifier.size(14.dp).clip(RoundedCornerShape(50)).background(color))
+    Spacer(Modifier.width(14.dp))
+    Column {
+      Text(
+          text = headline,
+          style = MaterialTheme.typography.titleLarge,
+          fontWeight = FontWeight.SemiBold,
+          color = MaterialTheme.colorScheme.onSurface,
+      )
+      if (detail.isNotEmpty()) {
+        Spacer(Modifier.height(4.dp))
+        Text(
+            text = detail,
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+      }
+    }
+  }
+}
+
+/**
+ * Shown above the tiles while the tailnet is signed out or switched off but the local mesh is up:
+ * the mesh does not need it, so this is an offer, not a gate.
+ */
+@Composable
+fun TailnetBanner(needsLogin: Boolean, onAction: () -> Unit) {
+  val shape = RoundedCornerShape(12.dp)
+  Column(
+      modifier =
+          Modifier.fillMaxWidth()
+              .clip(shape)
+              .background(MaterialTheme.colorScheme.surfaceContainerHighest)
+              .border(1.dp, MaterialTheme.colorScheme.outlineVariant, shape)
+              .padding(16.dp),
+      verticalArrangement = Arrangement.spacedBy(6.dp),
+  ) {
+    Text(
+        text =
+            stringResource(
+                if (needsLogin) R.string.dash_banner_login_title else R.string.dash_banner_off_title
+            ),
+        style = MaterialTheme.typography.titleMedium,
+        fontWeight = FontWeight.SemiBold,
+    )
+    Text(
+        text = stringResource(R.string.dash_banner_body),
+        style = MaterialTheme.typography.bodyMedium,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+    )
+    Button(onClick = onAction) {
+      Text(stringResource(if (needsLogin) R.string.log_in else R.string.connect))
+    }
+  }
+}
+
+/**
+ * Shown when Android's VPN permission has not been granted yet: apps reach the mesh only through
+ * the VPN, so the mesh is no use to them until it is. Asking never connects the tailnet.
+ */
+@Composable
+fun VpnPermissionBanner(onAllow: () -> Unit) {
+  val shape = RoundedCornerShape(12.dp)
+  Column(
+      modifier =
+          Modifier.fillMaxWidth()
+              .clip(shape)
+              .background(MaterialTheme.colorScheme.surfaceContainerHighest)
+              .border(1.dp, statusAmber.copy(alpha = 0.7f), shape)
+              .padding(16.dp),
+      verticalArrangement = Arrangement.spacedBy(6.dp),
+  ) {
+    Text(
+        text = stringResource(R.string.dash_banner_vpn_title),
+        style = MaterialTheme.typography.titleMedium,
+        fontWeight = FontWeight.SemiBold,
+    )
+    Text(
+        text = stringResource(R.string.dash_banner_vpn_body),
+        style = MaterialTheme.typography.bodyMedium,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+    )
+    Button(onClick = onAllow) { Text(stringResource(R.string.dash_banner_vpn_button)) }
   }
 }
 
@@ -201,8 +398,7 @@ fun StatusTile(
       Spacer(Modifier.height(2.dp))
       Text(
           text = detail,
-          style = MaterialTheme.typography.bodySmall,
-          fontFamily = FontFamily.Monospace,
+          style = MaterialTheme.typography.bodyMedium,
           color = MaterialTheme.colorScheme.onSurfaceVariant,
           maxLines = 2,
           overflow = TextOverflow.Ellipsis,

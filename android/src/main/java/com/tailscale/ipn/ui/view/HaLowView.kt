@@ -74,9 +74,13 @@ fun HaLowView(onBack: () -> Unit, onRadioSettings: () -> Unit, onNodeGui: () -> 
         StatusRow(stringResource(R.string.halow_dongle), ui.headline, haLowColor(ui.phase))
         ui.detail?.let { SubtleText(it) }
         val ids = listOfNotNull(ui.usbIds, ui.chip).joinToString("  ·  ")
-        if (ids.isNotEmpty()) MonoText(ids)
+        // The developer tools (probe, USB scan, boot report, counters, hex trace and the log) are
+        // for debug builds; the production app shows status and a restart button.
+        if (com.tailscale.ipn.BuildConfig.DEBUG && ids.isNotEmpty()) MonoText(ids)
         ButtonRow {
-          Button(onClick = { HaLow.probeNow() }) { Text(stringResource(R.string.halow_probe)) }
+          if (com.tailscale.ipn.BuildConfig.DEBUG) {
+            Button(onClick = { HaLow.probeNow() }) { Text(stringResource(R.string.halow_probe)) }
+          }
           OutlinedButton(
               onClick = { HaLow.bootNow() },
               enabled =
@@ -91,8 +95,10 @@ fun HaLowView(onBack: () -> Unit, onRadioSettings: () -> Unit, onNodeGui: () -> 
                 )
             )
           }
-          OutlinedButton(onClick = { HaLow.scanUsb() }) {
-            Text(stringResource(R.string.halow_scan))
+          if (com.tailscale.ipn.BuildConfig.DEBUG) {
+            OutlinedButton(onClick = { HaLow.scanUsb() }) {
+              Text(stringResource(R.string.halow_scan))
+            }
           }
         }
       }
@@ -121,7 +127,7 @@ fun HaLowView(onBack: () -> Unit, onRadioSettings: () -> Unit, onNodeGui: () -> 
         SubtleText(stringResource(R.string.halow_files_help))
       }
 
-      ui.boot?.let { b ->
+      ui.boot?.takeIf { com.tailscale.ipn.BuildConfig.DEBUG }?.let { b ->
         item("boot") {
           Lists.SectionDivider()
           Lists.MutedHeader(stringResource(R.string.halow_boot_header))
@@ -146,7 +152,7 @@ fun HaLowView(onBack: () -> Unit, onRadioSettings: () -> Unit, onNodeGui: () -> 
         }
       }
 
-      ui.stats?.let { s ->
+      ui.stats?.takeIf { com.tailscale.ipn.BuildConfig.DEBUG }?.let { s ->
         item("stats") {
           Lists.SectionDivider()
           Lists.MutedHeader(stringResource(R.string.halow_stability_header))
@@ -186,6 +192,7 @@ fun HaLowView(onBack: () -> Unit, onRadioSettings: () -> Unit, onNodeGui: () -> 
       }
 
       item("log") {
+        if (!com.tailscale.ipn.BuildConfig.DEBUG) return@item
         Lists.SectionDivider()
         Lists.MutedHeader(stringResource(R.string.halow_log_header))
         Setting.Switch(

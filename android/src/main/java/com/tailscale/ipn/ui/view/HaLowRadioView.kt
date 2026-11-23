@@ -98,8 +98,12 @@ fun HaLowRadioView(onBack: () -> Unit) {
               append(mesh.phase.name.lowercase())
               mesh.profile?.let { append(" · $it") }
               mesh.detail?.let { append(" · $it") }
-              if (mesh.peers.isNotEmpty()) append("\npeers: ${mesh.peers.joinToString()}")
-              mesh.stats?.let { append("\n$it") }
+              // Radio addresses and packet counters are for debug builds; a person wants a count.
+              if (mesh.peers.isNotEmpty()) {
+                if (com.tailscale.ipn.BuildConfig.DEBUG) append("\npeers: ${mesh.peers.joinToString()}")
+                else append("\n${mesh.peers.size} in range")
+              }
+              if (com.tailscale.ipn.BuildConfig.DEBUG) mesh.stats?.let { append("\n$it") }
             }
         )
         startError?.let { ErrorText(it) }
