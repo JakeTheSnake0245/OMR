@@ -402,6 +402,13 @@ object HaLow {
                       router.settingsChanged()
                       HaLowLog.line("mesh: link mode $mode")
                     }
+                // The router for traffic leaving the mesh (blank: the one DHCP gave).
+                "mesh_gateway" -> {
+                  val ip = intent.getStringExtra("ip") ?: ""
+                  val router = com.tailscale.ipn.mesh.MeshRouter
+                  router.prefs(app).edit().putString(router.KEY_GATEWAY, ip).apply()
+                  HaLowLog.line("mesh: gateway ${MeshController.setGateway(ip) ?: "set to ${ip.ifBlank { "DHCP's" }}"}")
+                }
                 // The mesh uplink: off, auto (no other network) or always.
                 "mesh_uplink" ->
                     intent.getStringExtra("mode")?.let { mode ->

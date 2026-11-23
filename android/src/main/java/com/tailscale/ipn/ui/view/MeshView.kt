@@ -124,6 +124,7 @@ fun MeshView(
   var groups by remember {
     mutableStateOf(prefs.getString(MeshRouter.KEY_GROUPS, MeshRouter.DEFAULT_GROUPS)!!)
   }
+  var gateway by remember { mutableStateOf(prefs.getString(MeshRouter.KEY_GATEWAY, "")!!) }
   var offlineMap by remember { mutableStateOf(MeshRouter.offlineMapEnabled(context)) }
   var offlineMapWiped by remember { mutableStateOf(false) }
 
@@ -432,6 +433,35 @@ fun MeshView(
                 onClick = {
                   groups = MeshRouter.parseGroups(groups).joinToString(", ")
                   save { putString(MeshRouter.KEY_GROUPS, groups) }
+                },
+            ) {
+              Text(stringResource(R.string.save))
+            }
+          }
+          // The router for traffic that leaves the mesh. DHCP hands out whichever node answered
+          // first, which need not be the base station with the uplink.
+          val gatewayProblem = MeshRouter.gatewayProblem(gateway)
+          FieldRow {
+            OutlinedTextField(
+                value = gateway,
+                onValueChange = { gateway = it },
+                label = { Text(stringResource(R.string.mesh_gateway)) },
+                supportingText = {
+                  Text(gatewayProblem ?: stringResource(R.string.mesh_gateway_help))
+                },
+                isError = gatewayProblem != null,
+                singleLine = true,
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
+                modifier = Modifier.weight(1f),
+            )
+          }
+          ButtonRow {
+            Button(
+                enabled = gatewayProblem == null,
+                onClick = {
+                  gateway = gateway.trim()
+                  save { putString(MeshRouter.KEY_GATEWAY, gateway) }
+                  com.openmanet.halow.MeshController.setGateway(gateway)
                 },
             ) {
               Text(stringResource(R.string.save))

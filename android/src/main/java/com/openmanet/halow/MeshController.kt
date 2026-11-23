@@ -184,6 +184,7 @@ object MeshController {
     // the groups the settings say to carry (TAK's by default): joined on the mesh so the nodes
     // forward them to us, and handed to the VPN for the apps (see MeshRouter.meshGroups)
     MeshRouter.meshGroups().forEach { host.joinGroup(Inet.ip(it)) }
+    MeshRouter.meshGateway()?.let { host.gatewayOverride = Inet.ip(it) }
     host.listen(Cot.SA_PORT) {
       onSa(r, it)
       r.gateway?.fromMesh(it.payload)
@@ -375,6 +376,25 @@ object MeshController {
           "tak: ${e.type} from ${e.callsign ?: e.uid} (${Inet.ipString(d.src)}) over the mesh"
       )
     }
+  }
+
+  /**
+   * Uses [address] (blank: the router DHCP gave) as the router for traffic leaving the mesh, on the
+   * running mesh; the setting itself is MeshRouter's gateway preference. Returns an error message,
+   * or null.
+   */
+  fun setGateway(address: String): String? {
+    val ip =
+        if (address.isBlank()) 0
+        else
+            try {
+              Inet.ip(address)
+            } catch (e: IllegalArgumentException) {
+              return "Not an IPv4 address."
+            }
+    val r = run ?: return null // not running: the next start reads the preference
+    r.commands.trySend { r.host.gatewayOverride = ip }
+    return null
   }
 
   /** Echo request to [address] from the phone's mesh host; the result goes to the log. */

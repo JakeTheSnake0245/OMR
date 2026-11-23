@@ -33,6 +33,13 @@ class HostStack(
     @Volatile var gateway = 0
         private set
 
+    /**
+     * A router to use for off-link destinations instead of the one DHCP handed out (0 = use DHCP's). For a
+     * mesh where the node that answers DHCP is not the one with the uplink: the router address a client is
+     * given is whatever node answered first, not necessarily the base station.
+     */
+    @Volatile var gatewayOverride = 0
+
     @Volatile var dns = 0
         private set
 
@@ -373,7 +380,7 @@ class HostStack(
             dst == Inet.LIMITED_BROADCAST || (ip != 0 && dst == subnetBroadcast()) -> Inet.BROADCAST_MAC
             Inet.isMulticast(dst) -> Inet.multicastMac(dst)
             else -> {
-                val nextHop = if (sameSubnet(dst)) dst else gateway
+                val nextHop = if (sameSubnet(dst)) dst else gatewayOverride.takeIf { it != 0 } ?: gateway
                 if (nextHop == 0) { count("tx.noroute"); return false }
                 val e = arp[nextHop]
                 if (e == null) {

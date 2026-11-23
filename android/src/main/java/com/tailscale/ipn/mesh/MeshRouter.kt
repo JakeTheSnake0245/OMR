@@ -72,6 +72,7 @@ object MeshRouter {
   const val KEY_OFFLINE_MAP = "offline_map"
   const val KEY_UPLINK = "uplink"
   const val KEY_GROUPS = "mesh_groups"
+  const val KEY_GATEWAY = "mesh_gateway"
   private const val KEY_WIFI_LAST_SUBNET = "wifi_last_subnet"
 
   const val DEFAULT_CIDRS = "10.41.0.0/16" // OpenMANET's mesh subnet
@@ -454,6 +455,25 @@ object MeshRouter {
    */
   fun meshGroups(): List<String> =
       parseGroups(prefs.getString(KEY_GROUPS, DEFAULT_GROUPS) ?: DEFAULT_GROUPS)
+
+  /**
+   * The router to use for traffic that leaves the mesh, instead of the one DHCP hands out, or null
+   * to use DHCP's. The router DHCP gives is whichever node answered first, which need not be the
+   * base station that has the uplink.
+   */
+  fun meshGateway(): String? =
+      prefs.getString(KEY_GATEWAY, "")?.trim()?.takeIf { it.isNotEmpty() && gatewayProblem(it) == null }
+
+  /** Why [text] cannot be a gateway address, or null when it can (blank means none). */
+  fun gatewayProblem(text: String): String? {
+    if (text.isBlank()) return null
+    val parts = text.trim().split('.')
+    if (parts.size != 4) return "not an IPv4 address"
+    val o = parts.map { it.toIntOrNull() ?: return "not an IPv4 address" }
+    if (o.any { it !in 0..255 }) return "not an IPv4 address"
+    if (o[0] == 0 || o[0] == 127 || o[0] >= 224) return "not a usable router address"
+    return null
+  }
 
   /** Valid, distinct IPv4 multicast addresses from a comma-separated list (at most [MAX_GROUPS]). */
   fun parseGroups(text: String): List<String> =

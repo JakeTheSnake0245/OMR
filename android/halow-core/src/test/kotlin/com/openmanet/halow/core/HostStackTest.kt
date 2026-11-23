@@ -380,6 +380,25 @@ class HostStackTest {
     }
 
     @Test
+    fun `a gateway override beats the router DHCP handed out, and clearing it goes back`() {
+        val r = Rig(us)
+        r.host.configureStatic(myIp, 16, routerIp)
+        val baseIp = Inet.ip("10.41.0.1")
+        val baseMac = hex("0e0000000099")
+        val world = tcpSyn(myIp, Inet.ip("8.8.8.8"))
+
+        r.host.gatewayOverride = baseIp
+        assertTrue(r.host.sendPacket(world))
+        assertEquals(baseIp, Inet.i32(r.ofType(Inet.ETH_ARP).last(), 14 + 24), "ARP is for the override, not the DHCP router")
+        r.host.onEthernet(arpReply(baseMac, baseIp, us, myIp))
+        assertContentEquals(baseMac, r.ipFrames(6).last().copyOfRange(0, 6))
+
+        r.host.gatewayOverride = 0
+        assertTrue(r.host.sendPacket(world))
+        assertEquals(routerIp, Inet.i32(r.ofType(Inet.ETH_ARP).last(), 14 + 24), "back to the router DHCP gave")
+    }
+
+    @Test
     fun `a reply to the host's own ping stays here`() {
         val r = Rig(us)
         r.host.configureStatic(myIp, 16, routerIp)
