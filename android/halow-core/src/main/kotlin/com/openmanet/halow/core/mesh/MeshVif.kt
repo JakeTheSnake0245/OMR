@@ -77,6 +77,16 @@ class MeshVif(
         val dataUnparsed = AtomicLong()
         val dataSent = AtomicLong()
 
+        /** Protected management frames from peers: no key installed, MIC failures, replays; and the ones that verified. */
+        val protectedNoKey = AtomicLong()
+        val protectedBadMic = AtomicLong()
+        val protectedReplay = AtomicLong()
+        val protectedKinds = ConcurrentHashMap<String, AtomicLong>()
+
+        /** HWMP Path Requests received, and Path Replies we sent for those that named us. */
+        val hwmpPreq = AtomicLong()
+        val hwmpPrep = AtomicLong()
+
         /** Management frames delivered to wpa_supplicant, by subtype name. */
         val mgmtKinds = ConcurrentHashMap<String, AtomicLong>()
 
@@ -93,6 +103,9 @@ class MeshVif(
                 "${mgmtKinds.entries.sortedBy { it.key }.joinToString(prefix = "[", postfix = "]") { "${it.key}=${it.value.get()}" }} " +
                 "data[ok=${dataOk.get()} badMic=${dataBadMic.get()} noKey=${dataNoKey.get()} replay=${dataReplay.get()} " +
                 "clear=${dataClear.get()} unparsed=${dataUnparsed.get()} sent=${dataSent.get()}] " +
+                "protectedMgmt[noKey=${protectedNoKey.get()} badMic=${protectedBadMic.get()} replay=${protectedReplay.get()} " +
+                "${protectedKinds.entries.sortedBy { it.key }.joinToString(prefix = "{", postfix = "}") { "${it.key}=${it.value.get()}" }}] " +
+                "hwmp[preq=${hwmpPreq.get()} prep=${hwmpPrep.get()}] " +
                 "beaconsSent=${beaconsSent.get()} mgmtSent=${mgmtSent.get()} " +
                 "${mgmtSentKinds.entries.sortedBy { it.key }.joinToString(prefix = "[", postfix = "]") { "${it.key}=${it.value.get()}" }} " +
                 "txStatus=${txStatus.get()}"
@@ -397,16 +410,60 @@ class MeshVif(
         val group = (da[0].toInt() and 1) != 0
         val key = (if (group) keys.ownGroup() else keys.pairwise(da)) ?: return false
         val ta = macAddress
+        // PN allocation and queueing stay together so frames reach the chip in PN order. The chip is serviced after
+        // the lock is released: the receive thread holds the YAPS lock and takes txLock to answer path requests, so
+        // waiting for the YAPS lock while holding txLock would deadlock.
         synchronized(txLock) {
             dataSeq = (dataSeq + 1) and 0xFFF
             meshSeq++
             val built = MeshData.build(da, ta, da, ta, tid, dataSeq, meshSeq, MeshData.DEFAULT_TTL, etherType, payload)
             val frame = Ccmp.encrypt(key.tk, built.header, built.body, key.nextTxPn(), key.keyId)
             yaps.enqueue(Yaps.TX_Q, SkbHeader.txPacket(SkbChan.DATA, frame, TxInfo.data(vifId, channel.opBwMhz, group, tid)))
-            yaps.service()
         }
+        yaps.service()
         stats.dataSent.incrementAndGet()
         return true
+    }
+
+    /**
+     * Sends a protected (CCMP) unicast action frame with [body] to the peer [da]. Only queues: it is called while
+     * received frames are being dispatched, from inside the YAPS service pass that sends the queue afterwards.
+     */
+    private fun sendProtectedAction(da: ByteArray, body: ByteArray, name: String): Boolean {
+        val yaps = hw.yaps ?: return false
+        if (!joined || vifId < 0) return false
+        val key = keys.pairwise(da) ?: return false
+        val seq = synchronized(this) { mgmtSeq = (mgmtSeq + 1) and 0xFFF; mgmtSeq }
+        val h = ByteArray(24)
+        h[0] = 0xD0.toByte() // action; the Protected bit is set by the encryption
+        da.copyInto(h, 4)
+        macAddress.copyInto(h, 10)
+        macAddress.copyInto(h, 16) // BSSID of a mesh is the sender's address
+        h[22] = ((seq shl 4) and 0xF0).toByte()
+        h[23] = (seq shr 4).toByte()
+        synchronized(txLock) {
+            val frame = Ccmp.encrypt(key.tk, h, body, key.nextTxPn(), key.keyId)
+            yaps.enqueue(Yaps.MGMT_Q, SkbHeader.txPacket(SkbChan.MGMT, frame, TxInfo.mgmt(vifId, channel.primBwMhz, false)))
+        }
+        stats.mgmtSent.incrementAndGet()
+        stats.mgmtSentKinds.computeIfAbsent(name) { AtomicLong() }.incrementAndGet()
+        return true
+    }
+
+    /** HWMP sequence number of this node (mesh_hwmp.c ifmsh->sn). */
+    @Volatile private var hwmpSn = 0L
+
+    /** A Path Request naming us as target gets a Path Reply back to the neighbour that sent it. */
+    private fun onHwmp(ta: ByteArray, body: ByteArray) {
+        for ((id, v) in Hwmp.elements(body)) {
+            if (id != Hwmp.EID_PREQ) continue
+            val q = Hwmp.parsePreq(v) ?: continue
+            stats.hwmpPreq.incrementAndGet()
+            if (q.targets.none { it.addr.contentEquals(macAddress) }) continue
+            val sn = synchronized(this) { ++hwmpSn }
+            val prep = Hwmp.prepBody(macAddress, sn, q.lifetime, 0, q.orig, q.origSn)
+            if (sendProtectedAction(ta, prep, "action/13:1(prep)")) stats.hwmpPrep.incrementAndGet()
+        }
     }
 
     /** Peers with an established link, as the firmware knows them. */
@@ -506,6 +563,10 @@ class MeshVif(
         val da = f.copyOfRange(4, 10)
         val forUs = da.contentEquals(macAddress) || (da[0].toInt() and 1) != 0
         if (!forUs) return
+        if (f[1].toInt() and 0x40 != 0) { // protected: a robust action frame sent to us under the pairwise key
+            onProtectedMgmt(f)
+            return
+        }
         stats.mgmtDelivered.incrementAndGet()
         stats.mgmtKinds.computeIfAbsent(mgmtName(f)) { AtomicLong() }.incrementAndGet()
         // Peering Open/Confirm arrive in S1G form; wpa_supplicant wants the 11n form it would see on Linux
@@ -513,6 +574,34 @@ class MeshVif(
         if (trace && (f[0].toInt() and 0xFC) == 0xD0) log("rx mgmt ${hex(f, 48)}${if (converted != null) " -> 11n ${hex(converted, 48)}" else ""}")
         listener?.onMgmtFrame(freqKhz, rssi, converted ?: f)
     }
+
+    private fun onProtectedMgmt(f: ByteArray) {
+        val ta = f.copyOfRange(10, 16)
+        val group = (f[4].toInt() and 1) != 0
+        val keyId = Ccmp.peek(f)?.second ?: 0
+        val key = (if (group) keys.peerGroup(ta, keyId) else keys.pairwise(ta))
+            ?: run { stats.protectedNoKey.incrementAndGet(); return }
+        val d = Ccmp.decrypt(key.tk, f) ?: run {
+            stats.protectedBadMic.incrementAndGet()
+            if (trace && protectedLogged < DATA_TRACE_LIMIT) {
+                protectedLogged++
+                log("rx protected mgmt BAD MIC ${if (group) "group" else "unicast"} keyId=$keyId ${hex(f, 64)}")
+            }
+            return
+        }
+        if (!key.acceptRx(MeshKeys.MGMT_COUNTER, d.pn)) { stats.protectedReplay.incrementAndGet(); return }
+        val name = if (d.body.size >= 2) "action/${d.body[0].toInt() and 0xFF}:${d.body[1].toInt() and 0xFF}" else "short"
+        stats.protectedKinds.computeIfAbsent(name) { AtomicLong() }.incrementAndGet()
+        if (d.body.size >= 2 && d.body[0].toInt() == Hwmp.CATEGORY_MESH && d.body[1].toInt() == Hwmp.ACTION_PATH_SELECTION) {
+            onHwmp(ta, d.body)
+        }
+        if (trace && protectedLogged < DATA_TRACE_LIMIT) {
+            protectedLogged++
+            log("rx protected mgmt from ${MeshKeys.mac(ta)} $name len=${d.body.size} ${hex(d.body, 96)}")
+        }
+    }
+
+    @Volatile private var protectedLogged = 0
 
     /** "auth", "action/15:1" (category:action code) and so on, for the statistics. */
     private fun mgmtName(f: ByteArray): String {

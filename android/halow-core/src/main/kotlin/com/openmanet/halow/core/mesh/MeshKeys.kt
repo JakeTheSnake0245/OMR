@@ -156,6 +156,9 @@ class MeshKeys {
 
         private const val RX_COUNTERS = 17 // 16 TIDs, plus one for management
 
+        /** The replay counter management frames use (IEEE 802.11-2020 12.5.3.4.4: one for all of them). */
+        const val MGMT_COUNTER = 16
+
         fun mac(a: ByteArray): String = a.joinToString(":") { "%02x".format(it) }
 
         /** A 6-byte, least-significant-first counter as a number. */

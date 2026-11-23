@@ -27,11 +27,18 @@ object Ccmp {
 
     private fun fc(f: ByteArray) = (f[0].toInt() and 0xFF) or ((f[1].toInt() and 0xFF) shl 8)
 
-    /** Length of the MAC header of a data frame: 24, +6 with four addresses, +2 QoS control, +4 HT control. */
+    /**
+     * Length of the MAC header of a data or management frame: 24, +6 with four addresses, +2 QoS control, +4 HT
+     * control (management frames carry only the HT control, signalled by the same bit).
+     */
     fun macHeaderLen(f: ByteArray): Int {
         if (f.size < 24) return -1
         val c = fc(f)
-        if ((c shr 2) and 3 != 2) return -1
+        when ((c shr 2) and 3) {
+            0 -> return if (c and FC_ORDER != 0) 28 else 24
+            2 -> Unit
+            else -> return -1
+        }
         var n = 24
         if (c and (FC_TODS or FC_FROMDS) == (FC_TODS or FC_FROMDS)) n += 6
         if ((c shr 4) and 8 != 0) {

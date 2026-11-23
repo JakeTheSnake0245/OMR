@@ -6,6 +6,7 @@ import android.net.LocalServerSocket
 import android.net.LocalSocket
 import com.openmanet.halow.core.batman.BatmanNode
 import com.openmanet.halow.core.batman.MeshVifTransport
+import com.openmanet.halow.core.mesh.MeshData
 import com.openmanet.halow.core.mesh.MeshVif
 import com.openmanet.halow.core.mesh.WpasBridgeServer
 import com.openmanet.halow.core.profile.MeshProfile
@@ -20,11 +21,14 @@ import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.channels.BufferOverflow
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 
 /**
  * Runs the active mesh profile: a [MeshVif] on the booted radio, wpa_supplicant (Morse's hostap
@@ -67,6 +71,12 @@ object MeshController {
       val socket: LocalServerSocket,
       val conf: File,
   ) {
+    /**
+     * Data frames from the radio. They arrive on the thread that holds the radio's queue lock, and
+     * the batman node sends (taking that lock) while holding its own: handing frames over through
+     * this queue keeps the receive thread from ever waiting on the node.
+     */
+    val frames = Channel<MeshData.Frame>(256, BufferOverflow.DROP_OLDEST)
     @Volatile var process: Process? = null
     @Volatile var stopping = false
     val peers = ConcurrentHashMap.newKeySet<String>()
@@ -125,8 +135,8 @@ object MeshController {
             MeshVifTransport.clientMacFor(vif.macAddress),
             log = HaLowLog::line,
         )
-    vif.dataSink = { frame, _ -> node.onFrame(frame) }
     val r = Run(profile, vif, node, socket, conf)
+    vif.dataSink = { frame, _ -> r.frames.trySend(frame) }
     try {
       writePrivate(
           conf,
@@ -218,12 +228,21 @@ object MeshController {
     if (BuildConfig.DEBUG || NOTEWORTHY.containsMatchIn(line)) HaLowLog.line("wpas: $line")
   }
 
-  /** Drives the batman-adv timers once the mesh interface is up (ELP, OGM, purge, repeats). */
+  /**
+   * Feeds received frames to the batman-adv node and drives its timers once the mesh interface is
+   * up (ELP, OGM, purge, repeats). All node work from the radio side happens here, never on the
+   * radio's receive thread.
+   */
   private suspend fun batman(r: Run) {
     while (scope.isActive && !r.stopping && run === r) {
+      var f = withTimeoutOrNull(50) { r.frames.receive() }
+      while (f != null) {
+        r.node.onFrame(f)
+        f = r.frames.tryReceive().getOrNull()
+      }
       if (r.vif.isRunning) r.node.tick()
-      delay(50)
     }
+    r.frames.close()
   }
 
   private suspend fun watch(r: Run) {

@@ -16,6 +16,7 @@ import com.openmanet.halow.core.mesh.BridgeCodec
 import com.openmanet.halow.core.mesh.BridgeFrame
 import com.openmanet.halow.core.mesh.BridgeRequest
 import com.openmanet.halow.core.mesh.Ccmp
+import com.openmanet.halow.core.mesh.Hwmp
 import com.openmanet.halow.core.mesh.MeshBeacon
 import com.openmanet.halow.core.mesh.MeshBeaconParams
 import com.openmanet.halow.core.mesh.MeshConfigIe
@@ -615,6 +616,57 @@ class MeshBridgeTest {
 
         // a neighbour we hold no pairwise key for gets nothing
         assertTrue(!rig.vif.sendData(hex("020000000001"), 0x4305, byteArrayOf(1)))
+        sup.close()
+    }
+
+    /** A protected unicast action frame from the peer to us, as the HD01 sends its path requests. */
+    private fun peerAction(rig: Rig, body: ByteArray, pn: Long): ByteArray {
+        val h = hex("d0000000") + rig.chip.macAddress + peer + peer + hex("1230")
+        return Ccmp.encrypt(peerPtk, h, body, pn, 0)
+    }
+
+    @Test
+    fun `a path request naming us is answered with a protected path reply to the neighbour`() {
+        val rig = Rig(); val sup = Supplicant(rig.vif)
+        startMesh(rig, sup)
+        // the request the HD01 really sent, with our address as the target
+        val preq = hex("0d01822500001f54010000").plus(peer).plus(hex("5b010000bcbe0000000000000101")).plus(rig.chip.macAddress).plus(hex("00000000"))
+        assertEquals(41, preq.size)
+
+        // no pairwise key yet: counted, nothing sent
+        rig.chip.queueFromChip(Yaps.RX_Q, rxSkb(peerAction(rig, preq, 1))); rig.hw.irqHandle()
+        assertEquals(1, rig.vif.stats.protectedNoKey.get())
+        assertEquals(0, rig.chip.packetsReceived.count { it.first == Yaps.MGMT_Q })
+
+        assertEquals(0, setKey(sup, 3, peer, 0, flagPairwise, peerPtk))
+        rig.chip.queueFromChip(Yaps.RX_Q, rxSkb(peerAction(rig, preq, 2))); rig.hw.irqHandle()
+        assertEquals(1, rig.vif.stats.hwmpPreq.get())
+        assertEquals(1, rig.vif.stats.hwmpPrep.get())
+        val s = rig.chip.packetsReceived.last { it.first == Yaps.MGMT_Q }.second
+        val h = SkbHeader.parse(s)
+        assertEquals(SkbChan.MGMT, h.channel)
+        val reply = s.copyOfRange(h.payloadOffset, h.payloadOffset + h.len)
+        assertEquals(0x40d0, (reply[0].toInt() and 0xFF) or ((reply[1].toInt() and 0xFF) shl 8)) // action, protected
+        assertContentEquals(peer, reply.copyOfRange(4, 10)) // to the neighbour
+        assertContentEquals(rig.chip.macAddress, reply.copyOfRange(10, 16))
+        assertContentEquals(rig.chip.macAddress, reply.copyOfRange(16, 22))
+        val d = assertNotNull(Ccmp.decrypt(peerPtk, reply))
+        val prep = Hwmp.elements(d.body).single()
+        assertEquals(Hwmp.EID_PREP, prep.first)
+        // flags 0, no hops, TTL 31 | us as target, our first sequence number | the lifetime asked for, metric 0 |
+        // the originator and its sequence number from the request
+        assertContentEquals(
+            hex("00001f") + rig.chip.macAddress + hex("01000000") + hex("bcbe0000") + hex("00000000") + peer + hex("5b010000"),
+            prep.second,
+        )
+
+        // the same request again is a replay and gets no answer; one for somebody else gets none either
+        rig.chip.queueFromChip(Yaps.RX_Q, rxSkb(peerAction(rig, preq, 2))); rig.hw.irqHandle()
+        assertEquals(1, rig.vif.stats.hwmpPrep.get())
+        val other = preq.copyOf().also { hex("020000000009").copyInto(it, 31) }
+        rig.chip.queueFromChip(Yaps.RX_Q, rxSkb(peerAction(rig, other, 3))); rig.hw.irqHandle()
+        assertEquals(2, rig.vif.stats.hwmpPreq.get())
+        assertEquals(1, rig.vif.stats.hwmpPrep.get())
         sup.close()
     }
 

@@ -113,6 +113,26 @@ class CcmpTest {
         val clear = qosHeader.copyOf().also { it[1] = 0x02 } // not protected
         assertNull(Ccmp.decrypt(key, clear + ByteArray(40)))
         assertNull(Ccmp.peek(qosHeader + ByteArray(40))) // no ExtIV bit
-        assertEquals(-1, Ccmp.macHeaderLen(hex("d000") + ByteArray(30))) // management frame
+        assertEquals(-1, Ccmp.macHeaderLen(hex("c400") + ByteArray(30))) // control frame
+    }
+
+    @Test
+    fun `protected management frames have a plain 24 byte header and the management nonce flag`() {
+        assertEquals(24, Ccmp.macHeaderLen(hex("d040") + ByteArray(30)))
+        assertEquals(28, Ccmp.macHeaderLen(hex("d0c0") + ByteArray(30))) // with an HT control field
+
+        val key = ByteArray(16) { it.toByte() }
+        val header = hex("d0000000") + hex("0cbf74002be6") + hex("ecb50aff8c22") + hex("ecb50aff8c22") + hex("1230")
+        val body = hex("0d0100") + ByteArray(20) { (it * 3).toByte() }
+        val frame = Ccmp.encrypt(key, header, body, 0x0102030405L, 0)
+        assertEquals(header.size + Ccmp.OVERHEAD + body.size, frame.size)
+        val d = assertNotNull(Ccmp.decrypt(key, frame))
+        assertContentEquals(body, d.body)
+        assertEquals(0x0102030405L, d.pn)
+        val (_, nonce) = Ccmp.aadAndNonce(frame, d.pn)
+        assertEquals(0x10, nonce[0].toInt()) // management flag, priority 0
+
+        frame[header.size + Ccmp.HEADER_LEN + 2] = (frame[header.size + Ccmp.HEADER_LEN + 2].toInt() xor 1).toByte()
+        assertNull(Ccmp.decrypt(key, frame))
     }
 }
