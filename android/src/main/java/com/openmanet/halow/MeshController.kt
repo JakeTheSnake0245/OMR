@@ -4,6 +4,8 @@ package com.openmanet.halow
 
 import android.net.LocalServerSocket
 import android.net.LocalSocket
+import com.openmanet.halow.core.batman.BatmanNode
+import com.openmanet.halow.core.batman.MeshVifTransport
 import com.openmanet.halow.core.mesh.MeshVif
 import com.openmanet.halow.core.mesh.WpasBridgeServer
 import com.openmanet.halow.core.profile.MeshProfile
@@ -61,6 +63,7 @@ object MeshController {
   private class Run(
       val profile: MeshProfile,
       val vif: MeshVif,
+      val node: BatmanNode,
       val socket: LocalServerSocket,
       val conf: File,
   ) {
@@ -114,7 +117,16 @@ object MeshController {
         } catch (e: Exception) {
           return "Cannot open the bridge socket: ${e.message}"
         }
-    val r = Run(profile, vif, socket, conf)
+    // the batman-adv leaf node rides on the mesh interface; its soft-interface MAC is derived from
+    // the chip's
+    val node =
+        BatmanNode(
+            MeshVifTransport(vif),
+            MeshVifTransport.clientMacFor(vif.macAddress),
+            log = HaLowLog::line,
+        )
+    vif.dataSink = { frame, _ -> node.onFrame(frame) }
+    val r = Run(profile, vif, node, socket, conf)
     try {
       writePrivate(
           conf,
@@ -137,6 +149,7 @@ object MeshController {
     scope.launch { serveBridge(r) }
     scope.launch { launchSupplicant(r) }
     scope.launch { watch(r) }
+    scope.launch { batman(r) }
     return null
   }
 
@@ -205,6 +218,14 @@ object MeshController {
     if (BuildConfig.DEBUG || NOTEWORTHY.containsMatchIn(line)) HaLowLog.line("wpas: $line")
   }
 
+  /** Drives the batman-adv timers once the mesh interface is up (ELP, OGM, purge, repeats). */
+  private suspend fun batman(r: Run) {
+    while (scope.isActive && !r.stopping && run === r) {
+      if (r.vif.isRunning) r.node.tick()
+      delay(50)
+    }
+  }
+
   private suspend fun watch(r: Run) {
     while (scope.isActive && !r.stopping) {
       delay(1000)
@@ -217,7 +238,7 @@ object MeshController {
               if (up) Phase.RUNNING else Phase.STARTING,
               r.profile.name,
               if (up) "beaconing" else "waiting for the supplicant to join the mesh",
-              r.vif.stats.toString(),
+              r.vif.stats.toString() + " " + r.node.describe(),
               r.peers.sorted(),
           )
     }
