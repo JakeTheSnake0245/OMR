@@ -447,6 +447,139 @@ func TestPipeMagicsockSocket(t *testing.T) {
 	}
 }
 
+// publicHost gives the peer (standing in for the mesh gateway and the world behind it) a public address
+// with a TCP echo on 7000 and a UDP echo on 6969/7779.
+func publicHost(t *testing.T, peer *meshPeer, addr string) {
+	t.Helper()
+	a := netip.MustParseAddr(addr)
+	if err := peer.s.AddProtocolAddress(1, tcpip.ProtocolAddress{
+		Protocol:          ipv4.ProtocolNumber,
+		AddressWithPrefix: tcpip.AddrFrom4(a.As4()).WithPrefix(),
+	}, stack.AddressProperties{}); err != nil {
+		t.Fatal(err)
+	}
+	full := tcpip.FullAddress{NIC: 1, Addr: tcpip.AddrFrom4(a.As4()), Port: 7000}
+	ln, err := gonet.ListenTCP(peer.s, full, ipv4.ProtocolNumber)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { ln.Close() })
+	go func() {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			go func() { io.Copy(c, c); c.Close() }()
+		}
+	}()
+}
+
+func setUplinkForTest(t *testing.T) {
+	t.Helper()
+	SetUplink(true)
+	t.Cleanup(func() { SetUplink(false) })
+}
+
+// TestUplinkClassify: with the uplink on, the rest of the IPv4 world is diverted to the pipe, the mesh,
+// the tailnet and what Tailscale routes itself are not, and cellular rescue still takes precedence.
+func TestUplinkClassify(t *testing.T) {
+	setMeshForTest(t, "10.41.0.0/16", false)
+	tailnet := []netip.Prefix{netip.MustParsePrefix("100.64.0.0/10"), netip.MustParsePrefix("192.168.50.0/24")}
+	tailnetRoutes.Store(&tailnet)
+
+	if _, ok := classifyDivert(netip.MustParseAddr("8.8.8.8")); ok {
+		t.Error("the world was diverted with the uplink off")
+	}
+	setUplinkForTest(t)
+	for _, tt := range []struct {
+		dst  string
+		want netKind
+		ok   bool
+	}{
+		{"8.8.8.8", netUplink, true},
+		{"93.184.216.34", netUplink, true},
+		{"192.168.1.1", netUplink, true}, // a LAN is not special: that is the user's choice of uplink
+		{"10.41.3.4", netMesh, true},     // the mesh stays the mesh
+		{"100.64.0.3", 0, false},         // the tailnet always goes to WireGuard
+		{"100.100.100.100", 0, false},
+		{"192.168.50.9", 0, false}, // a subnet route Tailscale owns
+		{"224.0.0.251", 0, false},  // not global unicast
+	} {
+		kind, ok := classifyDivert(netip.MustParseAddr(tt.dst))
+		if ok != tt.ok || (ok && kind != tt.want) {
+			t.Errorf("classifyDivert(%s) = %v, %v; want %v, %v", tt.dst, kind, ok, tt.want, tt.ok)
+		}
+	}
+	SetState("10.41.0.0/16", "10.41.0.2", true) // rescue on as well: cellular wins
+	if kind, _ := classifyDivert(netip.MustParseAddr("8.8.8.8")); kind != netInternet {
+		t.Errorf("with rescue on the world went to %v, want internet", kind)
+	}
+}
+
+// TestUplinkTCPThroughThePipe: a flow to a public address reaches the gateway side from the device's mesh
+// address, and without the uplink the same dial is refused (nothing is sent to the mesh by accident).
+func TestUplinkTCPThroughThePipe(t *testing.T) {
+	peer := pipeForTest(t)
+	publicHost(t, peer, "93.184.216.34")
+	dev, _ := newDeviceStack(t)
+	dial := func() (*gonet.TCPConn, error) {
+		ctx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
+		defer cancel()
+		return gonet.DialContextTCP(ctx, dev, tcpip.FullAddress{NIC: 1, Addr: tcpip.AddrFrom4([4]byte{93, 184, 216, 34}), Port: 7000}, ipv4.ProtocolNumber)
+	}
+	if c, err := dial(); err == nil {
+		c.Close()
+		t.Fatal("a dial to a public address worked with the uplink off")
+	}
+
+	setUplinkForTest(t)
+	c, err := dial()
+	if err != nil {
+		t.Fatalf("dial through the uplink: %v", err)
+	}
+	defer c.Close()
+	msg := []byte("through the mesh gateway")
+	go c.Write(msg)
+	got := make([]byte, len(msg))
+	c.SetReadDeadline(time.Now().Add(8 * time.Second))
+	if _, err := io.ReadFull(c, got); err != nil || string(got) != string(msg) {
+		t.Fatalf("echo: %q, %v", got, err)
+	}
+}
+
+// TestUplinkMagicsockUsesThePipe: WireGuard and disco packets for a peer on the internet leave through the
+// pipe from magicsock's own port when the mesh is the uplink.
+func TestUplinkMagicsockUsesThePipe(t *testing.T) {
+	peer := pipeForTest(t)
+	publicHost(t, peer, "93.184.216.34")
+	setUplinkForTest(t)
+	pc, err := ListenPacket(context.Background(), "udp4", "127.0.0.1:0", &net.ListenConfig{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pc.Close()
+	port := pc.LocalAddr().(*net.UDPAddr).Port
+
+	rx, err := gonet.DialUDP(peer.s, &tcpip.FullAddress{NIC: 1, Addr: tcpip.AddrFrom4([4]byte{93, 184, 216, 34}), Port: 7779}, nil, ipv4.ProtocolNumber)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rx.Close()
+	if _, err := pc.WriteToUDPAddrPort([]byte("wg-handshake"), netip.MustParseAddrPort("93.184.216.34:7779")); err != nil {
+		t.Fatal(err)
+	}
+	buf := make([]byte, 2048)
+	rx.SetReadDeadline(time.Now().Add(5 * time.Second))
+	n, from, err := rx.ReadFrom(buf)
+	if err != nil {
+		t.Fatalf("the packet for the internet never came out of the pipe: %v", err)
+	}
+	if want := net.JoinHostPort("10.41.0.146", strconv.Itoa(port)); from.String() != want || string(buf[:n]) != "wg-handshake" {
+		t.Errorf("heard %q from %s, want it from %s", buf[:n], from, want)
+	}
+}
+
 // TestRouteKey: a change of only the device's mesh address must not look like a route change, or the
 // TUN would be rebuilt (resetting every app's connections) on each DHCP lease.
 func TestRouteKey(t *testing.T) {
@@ -463,6 +596,11 @@ func TestRouteKey(t *testing.T) {
 	SetState("10.41.0.0/16", "10.41.0.99", true)
 	if Current().RouteKey() == a {
 		t.Error("route key did not change when rescue came on")
+	}
+	SetState("10.41.0.0/16", "10.41.0.99", false)
+	setUplinkForTest(t)
+	if Current().RouteKey() == a {
+		t.Error("route key did not change when the uplink came on")
 	}
 	SetState("", "", false)
 	if Current().RouteKey() != "" {

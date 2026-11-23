@@ -185,6 +185,7 @@ func (a *App) runBackend(ctx context.Context, hardwareAttestation bool) error {
 		state         ipn.State
 		lastMeshLocal netip.Addr
 		lastPipeGen   uint64
+		lastUplink    bool
 	)
 
 	stateCh := make(chan ipn.State)
@@ -221,6 +222,12 @@ func (a *App) runBackend(ctx context.Context, hardwareAttestation bool) error {
 			}
 			meshroute.SetProtect(s.Protect)
 			netns.SetAndroidProtectFunc(func(fd int) error {
+				if meshroute.UplinkActive() {
+					// The mesh gateway is the way out: leave the socket unprotected so
+					// its traffic goes through the VPN into the mesh pipe, instead of
+					// to an Android network that is not there (or not the one wanted).
+					return nil
+				}
 				if !s.Protect(int32(fd)) {
 					// TODO(bradfitz): return an error back up to netns if this fails, once
 					// we've had some experience with this and analyzed the logs over a wide
@@ -235,6 +242,9 @@ func (a *App) runBackend(ctx context.Context, hardwareAttestation bool) error {
 				return nil // even on error. see big TODO above.
 			})
 			netns.SetAndroidBindToNetworkFunc(func(fd int) error {
+				if meshroute.UplinkActive() {
+					return nil // see the protect function above
+				}
 				if ok := a.appCtx.BindSocketToNetwork(int32(fd)); !ok {
 					log.Printf("[unexpected] IPNService.bindSocketToNetwork(%d) returned false", fd)
 				}
@@ -285,9 +295,10 @@ func (a *App) runBackend(ctx context.Context, hardwareAttestation bool) error {
 			if m := meshroute.Current(); m != nil {
 				meshLocal = m.LocalAddr
 			}
-			if gen := meshroute.PipeGeneration(); meshLocal != lastMeshLocal || gen != lastPipeGen {
+			if gen, up := meshroute.PipeGeneration(), meshroute.UplinkActive(); meshLocal != lastMeshLocal || gen != lastPipeGen || up != lastUplink {
 				lastMeshLocal = meshLocal
 				lastPipeGen = gen
+				lastUplink = up
 				// Refresh the interface list first: a pipe mesh link's address is
 				// listed as a pseudo interface (see getInterfaces), and magicsock
 				// advertises whatever netmon reports.

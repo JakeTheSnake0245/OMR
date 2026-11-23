@@ -100,6 +100,21 @@ func SetMeshPipe(p MeshPipe) {
 	}
 }
 
+// SetMeshUplink says whether the mesh gateway is the phone's way out. When it
+// is, traffic for the rest of the IPv4 world (the tailnet's own control, relay
+// and WireGuard traffic included) leaves through the mesh pipe instead of an
+// Android network. It only takes effect while a pipe is attached and the mesh
+// has an address.
+func SetMeshUplink(on bool) {
+	if !meshroute.SetUplink(on) {
+		return
+	}
+	select {
+	case onMeshStateChanged <- struct{}{}:
+	default:
+	}
+}
+
 // MeshPipeInput hands the stack an IPv4 packet that arrived from the pipe.
 func MeshPipeInput(pkt []byte) {
 	meshroute.PipeInput(pkt)

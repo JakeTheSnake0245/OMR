@@ -440,6 +440,13 @@
     <string name="mesh_auto_subnet_subtitle">Reads the subnet from the mesh link when it attaches, and routes it only where it falls inside the mesh ranges below.</string>
     <string name="mesh_cidrs">Subnets (comma-separated CIDRs)</string>
     <string name="mesh_ranges_auto">Mesh ranges (comma-separated CIDRs)</string>
+    <string name="mesh_groups">Multicast groups to carry</string>
+    <string name="mesh_groups_help">Multicast can\'t be routed like a subnet, so a LongWave mesh carries the groups listed here between the mesh and your apps. Default: TAK\'s situational awareness and chat.</string>
+    <string name="mesh_uplink_header">Mesh uplink</string>
+    <string name="mesh_uplink_off">Off</string>
+    <string name="mesh_uplink_auto">When there\'s no other network</string>
+    <string name="mesh_uplink_always">Always</string>
+    <string name="mesh_uplink_help">Use the mesh gateway as the phone\'s way out, so a phone with only the dongle reaches your tailnet, a TAK server on it included, the way one attached to a node by Ethernet or Wi-Fi does. The gateway node must forward the mesh to the internet (firewall and NAT).</string>
     <string name="mesh_offline_map_header">Offline tailnet map</string>
     <string name="mesh_offline_map">Start without the server</string>
     <string name="mesh_offline_map_subtitle">Keeps an encrypted copy of the tailnet\'s device list so the VPN can start with no internet. It stops being used 72 hours after the server last updated it.</string>

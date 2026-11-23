@@ -284,10 +284,14 @@ func dialBound(ctx context.Context, kind netKind, network string, dst netip.Addr
 	if testHookMeshDial != nil {
 		dst = testHookMeshDial(dst)
 	}
-	if kind == netMesh {
-		// A mesh link the app drives itself has no Android network to bind to.
+	if kind == netMesh || kind == netUplink {
+		// A mesh link the app drives itself has no Android network to bind to; the
+		// uplink is the mesh gateway, which is only reachable through the pipe.
 		if p := activePipe(); p != nil {
 			return p.dial(ctx, network, dst)
+		}
+		if kind == netUplink {
+			return nil, errNoBind
 		}
 	}
 	d := net.Dialer{
@@ -332,9 +336,9 @@ func (m *meshStack) handleICMP(pkt []byte, kind netKind) {
 	go func() {
 		defer m.pingSem.Release()
 		var reply []byte
-		if p := activePipe(); p != nil && kind == netMesh {
+		if p := activePipe(); p != nil && (kind == netMesh || kind == netUplink) {
 			reply = p.ping(req, ihl)
-		} else {
+		} else if kind != netUplink { // the uplink only exists through the pipe
 			reply = pingOver(kind, req, ihl)
 		}
 		if reply != nil {

@@ -135,7 +135,9 @@ func (b *backend) updateTUN(rcfg *router.Config, dcfg *dns.OSConfig) (err error)
 	localAddrs := rcfg.LocalAddrs
 	if mesh.Active() {
 		routes = append(routes, mesh.Prefixes...)
-		if mesh.Rescue {
+		if mesh.Rescue || meshroute.UplinkOn() {
+			// The VPN also carries the rest of the IPv4 world: out over cellular
+			// (rescue) or through the mesh gateway (uplink).
 			routes = append(routes, rescueRoutes...)
 		}
 		localRoutes = slices.DeleteFunc(slices.Clone(localRoutes), func(p netip.Prefix) bool {
@@ -179,7 +181,8 @@ func (b *backend) updateTUN(rcfg *router.Config, dcfg *dns.OSConfig) (err error)
 		return err
 	}
 	b.logger.Logf("updateTUN: set MTU")
-	if dcfg == nil && mesh.Active() && mesh.Rescue {
+	carriesInternet := mesh.Active() && (mesh.Rescue || meshroute.UplinkOn())
+	if dcfg == nil && carriesInternet {
 		dcfg = &dns.OSConfig{}
 	}
 	if dcfg != nil {
@@ -187,9 +190,10 @@ func (b *backend) updateTUN(rcfg *router.Config, dcfg *dns.OSConfig) (err error)
 		if b.avoidEmptyDNS && len(nameservers) == 0 {
 			nameservers = googleDNSServers
 		}
-		if mesh.Active() && mesh.Rescue && len(nameservers) == 0 {
+		if carriesInternet && len(nameservers) == 0 {
 			// The underlying (mesh) network's DNS can't reach the
-			// internet; use public resolvers, carried over cellular.
+			// internet; use public resolvers, carried over cellular
+			// (rescue) or through the mesh gateway (uplink).
 			nameservers = rescueDNSServers
 		}
 		for _, dns := range nameservers {

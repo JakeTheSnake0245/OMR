@@ -166,7 +166,14 @@ func (c *meshDualConn) waitRead(b []byte, timeout <-chan time.Time, changed <-ch
 }
 
 func (c *meshDualConn) WriteToUDPAddrPort(b []byte, addr netip.AddrPort) (int, error) {
-	if cur.Load().Contains(addr.Addr().Unmap()) {
+	a := addr.Addr().Unmap()
+	if cur.Load().Contains(a) {
+		return c.mesh.WriteToUDPAddrPort(b, addr)
+	}
+	// When the mesh is the phone's way out, WireGuard and disco packets for peers
+	// elsewhere leave through the pipe as well, from the advertised port, so the
+	// base station's NAT keeps one mapping for it.
+	if _, ok := c.mesh.(*pipeUDP); ok && UplinkActive() && a.Is4() && a.IsGlobalUnicast() && !coveredByTailnetRoutes(a) {
 		return c.mesh.WriteToUDPAddrPort(b, addr)
 	}
 	return c.primary.WriteToUDPAddrPort(b, addr)

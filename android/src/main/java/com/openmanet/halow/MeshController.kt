@@ -181,7 +181,9 @@ object MeshController {
     node.ethernetSink = host::onEthernet
     host.ipSink = { packet -> packetSink?.invoke(packet) }
     val r = Run(profile, vif, node, host, socket, conf)
-    Cot.DEFAULT_GROUPS.forEach { host.joinGroup(Inet.ip(it)) }
+    // the groups the settings say to carry (TAK's by default): joined on the mesh so the nodes
+    // forward them to us, and handed to the VPN for the apps (see MeshRouter.meshGroups)
+    MeshRouter.meshGroups().forEach { host.joinGroup(Inet.ip(it)) }
     host.listen(Cot.SA_PORT) {
       onSa(r, it)
       r.gateway?.fromMesh(it.payload)

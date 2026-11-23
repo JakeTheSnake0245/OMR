@@ -402,6 +402,14 @@ object HaLow {
                       router.settingsChanged()
                       HaLowLog.line("mesh: link mode $mode")
                     }
+                // The mesh uplink: off, auto (no other network) or always.
+                "mesh_uplink" ->
+                    intent.getStringExtra("mode")?.let { mode ->
+                      val router = com.tailscale.ipn.mesh.MeshRouter
+                      router.prefs(app).edit().putString(router.KEY_UPLINK, mode).apply()
+                      router.settingsChanged()
+                      HaLowLog.line("mesh: uplink mode $mode")
+                    }
                 // What the VPN side makes of the mesh: link state, routes and packet counters.
                 "mesh_net" ->
                     com.tailscale.ipn.mesh.MeshRouter.let {

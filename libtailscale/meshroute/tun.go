@@ -28,20 +28,33 @@ func classifyDivert(dst netip.Addr) (netKind, bool) {
 	if s.Contains(dst) {
 		return netMesh, true
 	}
-	if !s.Rescue {
+	if !s.Rescue && !uplink.Load() {
 		return 0, false
 	}
 	if !dst.IsGlobalUnicast() {
 		return 0, false
 	}
+	if coveredByTailnetRoutes(dst) {
+		return 0, false
+	}
+	if s.Rescue {
+		return netInternet, true
+	}
+	// The mesh gateway is the phone's way out (see SetUplink).
+	return netUplink, true
+}
+
+// coveredByTailnetRoutes reports whether Tailscale itself routes dst (a subnet
+// router, an exit node): such traffic always goes to WireGuard.
+func coveredByTailnetRoutes(dst netip.Addr) bool {
 	if rp := tailnetRoutes.Load(); rp != nil {
 		for _, p := range *rp {
 			if p.Contains(dst) {
-				return 0, false
+				return true
 			}
 		}
 	}
-	return netInternet, true
+	return false
 }
 
 // divertPacket reports whether the IPv4 packet pkt should be diverted to
@@ -106,7 +119,7 @@ func (t *TUN) Read(slab []byte, packets []tun.ReadPacket) (int, error) {
 			pkt := slab[rp.Offset : rp.Offset+rp.Size]
 			if kind, ok := divertPacket(pkt); ok {
 				if s := t.meshStack(); s != nil {
-					if kind == netMesh {
+					if kind == netMesh || kind == netUplink {
 						packetsToMesh.Add(1)
 					} else {
 						packetsToInternet.Add(1)

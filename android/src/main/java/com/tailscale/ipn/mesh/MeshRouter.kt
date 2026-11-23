@@ -24,7 +24,6 @@ import android.os.ParcelFileDescriptor
 import androidx.annotation.RequiresApi
 import androidx.core.app.NotificationCompat
 import com.openmanet.halow.MeshController
-import com.openmanet.halow.core.net.Cot
 import com.tailscale.ipn.App
 import com.tailscale.ipn.MainActivity
 import com.tailscale.ipn.NetworkChangeCallback
@@ -71,9 +70,34 @@ object MeshRouter {
   const val KEY_WATCHDOG = "watchdog"
   const val KEY_RESCUE = "rescue"
   const val KEY_OFFLINE_MAP = "offline_map"
+  const val KEY_UPLINK = "uplink"
+  const val KEY_GROUPS = "mesh_groups"
   private const val KEY_WIFI_LAST_SUBNET = "wifi_last_subnet"
 
   const val DEFAULT_CIDRS = "10.41.0.0/16" // OpenMANET's mesh subnet
+
+  /** TAK's situational awareness and chat groups: what a LongWave mesh carries by default. */
+  const val DEFAULT_GROUPS = "239.2.3.1, 224.10.10.1"
+
+  /** At most this many multicast groups are carried over a LongWave mesh. */
+  const val MAX_GROUPS = 8
+
+  /**
+   * Whether the mesh gateway is the phone's way to the rest of the world (LongWave only). It is
+   * what makes a phone with nothing but the dongle a full member of the network, as one attached
+   * to a node by Ethernet or Wi-Fi is: the tailnet's own traffic, a TAK server on it included,
+   * leaves through the mesh gateway when there is no other way out.
+   */
+  enum class UplinkMode(val key: String) {
+    OFF("off"),
+    /** Only while the phone has no other working network. */
+    AUTO("auto"),
+    ALWAYS("always");
+
+    companion object {
+      fun from(key: String?) = entries.firstOrNull { it.key == key } ?: AUTO
+    }
+  }
 
   /** The widest subnet that may be routed to the mesh. Must match meshroute.MinMeshPrefixBits. */
   private const val MIN_MESH_PREFIX = 8
@@ -122,6 +146,10 @@ object MeshRouter {
       val meshHostStatus: String? = null,
       val meshHostAlive: Boolean? = null,
       val error: String? = null,
+      /** The mesh gateway is carrying the phone's traffic to the rest of the world right now. */
+      val uplinkActive: Boolean = false,
+      /** Something is wrong with the VPN interfaces on the phone, in words. */
+      val vpnWarning: String? = null,
   )
 
   data class Counters(
@@ -130,6 +158,9 @@ object MeshRouter {
       val toInternet: Long = 0,
       val dialErrors: Long = 0,
       val lastDialError: String = "",
+      /** Packets that left through / arrived from the mesh pipe (LongWave), the tailnet's own included. */
+      val pipeTx: Long = 0,
+      val pipeRx: Long = 0,
   )
 
   private val _status = MutableStateFlow(Status())
@@ -157,6 +188,7 @@ object MeshRouter {
   private var watchdogJob: Job? = null
   private var longwaveJob: Job? = null
   @Volatile private var longwaveUp = false
+  @Volatile private var uplinkActive = false
   private var initialized = false
 
   private val rescueEval = Runnable { evaluate() }
@@ -173,6 +205,7 @@ object MeshRouter {
       watchDefaultNetwork()
       startLinkWatch()
       startWatchdog()
+      startVpnWatch()
     }
   }
 
@@ -208,6 +241,8 @@ object MeshRouter {
           toInternet = o.optLong("toInternet"),
           dialErrors = o.optLong("dialErrors"),
           lastDialError = o.optString("lastDialErr"),
+          pipeTx = o.optLong("pipeTx"),
+          pipeRx = o.optLong("pipeRx"),
       )
     } catch (e: Exception) {
       Counters()
@@ -409,6 +444,78 @@ object MeshRouter {
     Libtailscale.setMeshPipe(null)
     // No setMeshState here: whatever the link mode is now, evaluate() reports its routes next.
     longwaveUp = false
+    uplinkActive = false
+    Libtailscale.setMeshUplink(false)
+  }
+
+  /**
+   * The multicast groups a LongWave mesh carries to and from the phone's apps (TAK's by default),
+   * from the settings: valid IPv4 multicast addresses only.
+   */
+  fun meshGroups(): List<String> =
+      parseGroups(prefs.getString(KEY_GROUPS, DEFAULT_GROUPS) ?: DEFAULT_GROUPS)
+
+  /** Valid, distinct IPv4 multicast addresses from a comma-separated list (at most [MAX_GROUPS]). */
+  fun parseGroups(text: String): List<String> =
+      text
+          .split(',', ' ', ';')
+          .map { it.trim() }
+          .filter { it.isNotEmpty() }
+          .filter { groupProblem(it) == null }
+          .distinct()
+          .take(MAX_GROUPS)
+
+  /** Why [text] cannot be a group to carry, or null when it can. */
+  fun groupProblem(text: String): String? {
+    val parts = text.split('.')
+    if (parts.size != 4) return "not an IPv4 address"
+    val o = parts.map { it.toIntOrNull() ?: return "not an IPv4 address" }
+    if (o.any { it !in 0..255 }) return "not an IPv4 address"
+    if (o[0] !in 224..239) return "not a multicast address (224.0.0.0 to 239.255.255.255)"
+    // 224.0.0.1 and .2 (all hosts, all routers) belong to the link, not to an app.
+    if (o[0] == 224 && o[1] == 0 && o[2] == 0 && o[3] <= 2) return "reserved for the link"
+    return null
+  }
+
+  /**
+   * Looks for VPN interfaces that should not be there: a stale `tun` left behind with the same
+   * address as the live one. Two interfaces with one address stop apps that join multicast groups
+   * by address (ATAK does) from working, and leave the VPN dead. The cause is fixed (libtailscale
+   * multitun closes every interface it opens); this is the net under it.
+   */
+  private fun staleVpnWarning(): String? {
+    return try {
+      val tuns =
+          java.net.NetworkInterface.getNetworkInterfaces().toList().filter {
+            it.name.startsWith("tun")
+          }
+      val byAddr =
+          tuns
+              .flatMap { n ->
+                n.inetAddresses.toList().filterIsInstance<Inet4Address>().map { it.hostAddress to n }
+              }
+              .groupBy({ it.first }, { it.second })
+      val dup = byAddr.entries.firstOrNull { it.value.size > 1 } ?: return null
+      val stale = dup.value.filter { !it.isUp }.map { it.name }.ifEmpty { dup.value.map { it.name } }
+      "A stale VPN interface (${stale.joinToString()}) is left over with the address ${dup.key}. " +
+          "ATAK's multicast and the tailnet can fail until it is cleared: force-stop " +
+          "OpenMANET_Route and start it again."
+    } catch (e: Exception) {
+      null
+    }
+  }
+
+  private fun startVpnWatch() {
+    scope.launch {
+      while (isActive) {
+        val w = staleVpnWarning()
+        if (w != _status.value.vpnWarning) {
+          if (w != null) TSLog.w(TAG, w)
+          _status.value = _status.value.copy(vpnWarning = w)
+        }
+        delay(10_000)
+      }
+    }
   }
 
   private fun evaluateLongwave() {
@@ -452,13 +559,27 @@ object MeshRouter {
     // VPN interface reaches the mesh, and what the mesh sends to them is delivered there (clients
     // join their groups on every interface, the VPN's included). Over Ethernet or Wi-Fi the kernel
     // does this itself, which is why they are only added here.
-    val groupRoutes = if (routes.isEmpty()) emptyList() else Cot.DEFAULT_GROUPS.map { "$it/32" }
+    val groupRoutes = if (routes.isEmpty()) emptyList() else meshGroups().map { "$it/32" }
+    // The mesh gateway as the way out: only once the mesh is joined and has an address (before
+    // that there is nowhere for the traffic to go, and the phone would lose its other network for
+    // nothing), and, in the automatic mode, only while the phone has no other working network.
+    val noOtherNetwork = underlyingDefault == null || !underlyingValidated
+    val wantUplink =
+        up &&
+            routes.isNotEmpty() &&
+            when (UplinkMode.from(prefs.getString(KEY_UPLINK, null))) {
+              UplinkMode.OFF -> false
+              UplinkMode.AUTO -> noOtherNetwork
+              UplinkMode.ALWAYS -> true
+            }
+    Libtailscale.setMeshUplink(wantUplink)
     Libtailscale.setMeshState(
         (routes + groupRoutes).joinToString(","),
         if (up && routes.isNotEmpty()) addr.orEmpty() else "",
         false,
     )
     longwaveUp = up && routes.isNotEmpty()
+    uplinkActive = wantUplink
     val detail =
         when {
           !enabled -> "mesh routing off"
@@ -703,6 +824,8 @@ object MeshRouter {
     if (wantRescue) acquireCellular() else releaseCellular()
     val rescueActive = wantRescue && internetNetwork != null
 
+    uplinkActive = false // only a LongWave link has a mesh uplink
+    Libtailscale.setMeshUplink(false)
     Libtailscale.setMeshState(
         routes.joinToString(","),
         v4?.address?.hostAddress ?: "",
@@ -804,8 +927,9 @@ object MeshRouter {
             localAddr = localAddr,
             interfaceName = interfaceName,
             prefixLength = prefixLength,
-            internet = internetDescription(rescueActive),
+            internet = if (uplinkActive) "Mesh gateway" else internetDescription(rescueActive),
             rescueActive = rescueActive,
+            uplinkActive = uplinkActive,
             error = error,
         )
   }

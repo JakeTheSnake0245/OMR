@@ -85,6 +85,9 @@ func (s *State) RouteKey() string {
 	if s.Rescue {
 		parts = append(parts, "rescue")
 	}
+	if uplink.Load() {
+		parts = append(parts, "uplink") // the VPN then also carries the rest of the IPv4 world
+	}
 	return strings.Join(parts, ",")
 }
 
@@ -225,13 +228,39 @@ type netKind int
 const (
 	netMesh netKind = iota
 	netInternet
+	// netUplink is traffic for the rest of the world that leaves over the mesh
+	// gateway (through the pipe) because the mesh is the phone's way out.
+	netUplink
 )
 
 func (k netKind) String() string {
-	if k == netMesh {
+	switch k {
+	case netMesh:
 		return "mesh"
+	case netUplink:
+		return "mesh uplink"
 	}
 	return "internet"
+}
+
+// uplink says that the mesh gateway is the phone's way out: traffic that is not
+// for the mesh, the tailnet or something Tailscale routes itself leaves through
+// the pipe to the mesh gateway, Tailscale's own sockets included. It is set by
+// the app, which decides when (never, only when there is no other network, or
+// always), and only means something while a pipe is attached.
+var uplink atomic.Bool
+
+// SetUplink turns the mesh uplink on or off and reports whether that changed it.
+func SetUplink(on bool) bool { return uplink.Swap(on) != on }
+
+// UplinkOn reports whether the mesh uplink is switched on.
+func UplinkOn() bool { return uplink.Load() }
+
+// UplinkActive reports whether the uplink can carry traffic right now: switched
+// on, the mesh is up with an address, and a pipe is attached.
+func UplinkActive() bool {
+	s := cur.Load()
+	return uplink.Load() && s.Active() && s.LocalAddr.IsValid() && activePipe() != nil
 }
 
 var errNoBind = errors.New("could not bind socket to network")

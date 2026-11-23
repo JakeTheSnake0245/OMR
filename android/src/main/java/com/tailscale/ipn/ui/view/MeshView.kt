@@ -73,7 +73,9 @@ internal val statusGrey = Color(0xFF8B949E)
 internal fun meshColor(s: MeshRouter.Status) =
     when {
       !s.enabled -> statusGrey
-      s.routes.isNotEmpty() && s.meshHostAlive != false -> statusGreen
+      // Routes alone mean nothing: a LongWave link keeps its routes while the mesh is down, so
+      // green needs the link itself to be up.
+      s.linkUp && s.routes.isNotEmpty() && s.meshHostAlive != false -> statusGreen
       s.linkUp -> statusAmber
       else -> statusGrey
     }
@@ -116,6 +118,12 @@ fun MeshView(
   var meshHost by remember { mutableStateOf(prefs.getString(MeshRouter.KEY_MESH_HOST, "")!!) }
   var watchdog by remember { mutableStateOf(prefs.getBoolean(MeshRouter.KEY_WATCHDOG, false)) }
   var rescue by remember { mutableStateOf(prefs.getBoolean(MeshRouter.KEY_RESCUE, true)) }
+  var uplink by remember {
+    mutableStateOf(MeshRouter.UplinkMode.from(prefs.getString(MeshRouter.KEY_UPLINK, null)))
+  }
+  var groups by remember {
+    mutableStateOf(prefs.getString(MeshRouter.KEY_GROUPS, MeshRouter.DEFAULT_GROUPS)!!)
+  }
   var offlineMap by remember { mutableStateOf(MeshRouter.offlineMapEnabled(context)) }
   var offlineMapWiped by remember { mutableStateOf(false) }
 
@@ -149,11 +157,12 @@ fun MeshView(
     LazyColumn(modifier = Modifier.padding(innerPadding)) {
       item("status") {
         Lists.MutedHeader(stringResource(R.string.mesh_status_header))
+        val routing = status.linkUp && status.routes.isNotEmpty()
         StatusRow(
             stringResource(R.string.mesh_status_router),
-            if (status.routes.isNotEmpty()) "Routing ${status.routes.joinToString()}"
+            if (routing) "Routing ${status.routes.joinToString()}"
             else if (status.enabled) "waiting for mesh link" else "off",
-            if (status.routes.isNotEmpty()) statusGreen else statusGrey,
+            if (routing) statusGreen else statusGrey,
         )
         StatusRow(
             stringResource(R.string.mesh_status_link, linkModeLabel(status.linkMode)),
@@ -188,6 +197,7 @@ fun MeshView(
             modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
         )
         status.error?.let { ErrorText(it) }
+        status.vpnWarning?.let { ErrorText(it) }
         if (counters.dialErrors > 0 && counters.lastDialError.isNotEmpty()) {
           Text(
               stringResource(R.string.mesh_last_error, counters.lastDialError),
@@ -394,6 +404,40 @@ fun MeshView(
             Text(stringResource(R.string.save))
           }
         }
+        if (linkMode == LinkMode.LONGWAVE) {
+          // Multicast cannot be routed like a subnet, so a LongWave mesh carries the groups listed here
+          // (TAK's by default) between the mesh and the phone's apps.
+          val groupProblems =
+              groups
+                  .split(',', ' ', ';')
+                  .map { it.trim() }
+                  .filter { it.isNotEmpty() }
+                  .mapNotNull { g -> MeshRouter.groupProblem(g)?.let { "$g: $it" } }
+          FieldRow {
+            OutlinedTextField(
+                value = groups,
+                onValueChange = { groups = it },
+                label = { Text(stringResource(R.string.mesh_groups)) },
+                supportingText = {
+                  Text(groupProblems.firstOrNull() ?: stringResource(R.string.mesh_groups_help))
+                },
+                isError = groupProblems.isNotEmpty(),
+                singleLine = true,
+                modifier = Modifier.weight(1f),
+            )
+          }
+          ButtonRow {
+            Button(
+                enabled = groupProblems.isEmpty(),
+                onClick = {
+                  groups = MeshRouter.parseGroups(groups).joinToString(", ")
+                  save { putString(MeshRouter.KEY_GROUPS, groups) }
+                },
+            ) {
+              Text(stringResource(R.string.save))
+            }
+          }
+        }
       }
 
       item("offlineMap") {
@@ -440,6 +484,45 @@ fun MeshView(
               save { putBoolean(MeshRouter.KEY_RESCUE, it) }
             },
         )
+        if (linkMode == LinkMode.LONGWAVE) {
+          Text(
+              stringResource(R.string.mesh_uplink_header),
+              style = MaterialTheme.typography.titleSmall,
+              modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 12.dp),
+          )
+          FlowRow(
+              horizontalArrangement = Arrangement.spacedBy(8.dp),
+              verticalArrangement = Arrangement.spacedBy(4.dp),
+              modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+          ) {
+            for (mode in MeshRouter.UplinkMode.entries) {
+              FilterChip(
+                  selected = uplink == mode,
+                  onClick = {
+                    uplink = mode
+                    save { putString(MeshRouter.KEY_UPLINK, mode.key) }
+                  },
+                  label = {
+                    Text(
+                        stringResource(
+                            when (mode) {
+                              MeshRouter.UplinkMode.OFF -> R.string.mesh_uplink_off
+                              MeshRouter.UplinkMode.AUTO -> R.string.mesh_uplink_auto
+                              MeshRouter.UplinkMode.ALWAYS -> R.string.mesh_uplink_always
+                            }
+                        )
+                    )
+                  },
+              )
+            }
+          }
+          Text(
+              stringResource(R.string.mesh_uplink_help),
+              style = MaterialTheme.typography.bodySmall,
+              color = MaterialTheme.colorScheme.onSurfaceVariant,
+              modifier = Modifier.padding(horizontal = 16.dp),
+          )
+        }
       }
 
       item("alwaysOn") {
