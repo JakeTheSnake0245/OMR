@@ -31,6 +31,7 @@ import com.openmanet.halow.core.hostif.setBssid
 import com.openmanet.halow.core.hostif.setChannel
 import com.openmanet.halow.core.hostif.setQosParams
 import com.openmanet.halow.core.hostif.softMacStart
+import com.openmanet.halow.core.net.Cot
 import com.openmanet.halow.core.profile.MeshProfile
 import com.openmanet.halow.core.s1g.getCapabilities
 import com.openmanet.halow.core.usb.MorseUsbException
@@ -407,6 +408,20 @@ object HaLow {
                       HaLowLog.line("mesh: net ${it.status.value} ${it.counters()}")
                     }
                 "mesh_probe" -> MeshController.probeTak()?.let { HaLowLog.line("mesh: $it") }
+                // A plain app socket on a multicast group, to see what apps can do on which interface.
+                "mcast_listen" ->
+                    DebugMulticast.listen(
+                        intent.getStringExtra("group") ?: Cot.SA_GROUP,
+                        intent.getIntExtra("port", Cot.SA_PORT),
+                        intent.getIntExtra("secs", 20),
+                    )
+                "mcast_send" ->
+                    DebugMulticast.send(
+                        intent.getStringExtra("group") ?: Cot.SA_GROUP,
+                        intent.getIntExtra("port", Cot.SA_PORT),
+                        intent.getStringExtra("iface"),
+                        intent.getIntExtra("ttl", 1),
+                    )
               }
             }
           }

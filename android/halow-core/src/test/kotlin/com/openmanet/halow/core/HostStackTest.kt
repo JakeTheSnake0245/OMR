@@ -355,6 +355,31 @@ class HostStackTest {
     }
 
     @Test
+    fun `a joined group's datagrams go to the bridge as well as to a listener, other groups to neither`() {
+        val r = Rig(us)
+        r.host.configureStatic(myIp, 16, routerIp)
+        val sa = Inet.ip("239.2.3.1")
+        r.host.joinGroup(sa)
+        var heard = 0
+        r.host.listen(6969) { heard++ }
+        val got = ArrayList<ByteArray>()
+        r.host.ipSink = { got += it }
+
+        fun toGroup(group: Int): ByteArray {
+            val pkt = Inet.ipv4(routerIp, group, Inet.PROTO_UDP, 1, 3, Inet.udp(routerIp, group, 4000, 6969, byteArrayOf(1, 2, 3)))
+            r.host.onEthernet(Inet.ethernet(Inet.multicastMac(group), router, Inet.ETH_IPV4, pkt))
+            return pkt
+        }
+        val pkt = toGroup(sa)
+        assertEquals(1, heard, "the listener still hears it")
+        assertContentEquals(pkt, got.single(), "and the bridge gets the whole packet")
+
+        toGroup(Inet.ip("239.9.9.9"))
+        assertEquals(1, heard)
+        assertEquals(1, got.size, "a group nobody joined is not passed on")
+    }
+
+    @Test
     fun `a reply to the host's own ping stays here`() {
         val r = Rig(us)
         r.host.configureStatic(myIp, 16, routerIp)

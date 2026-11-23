@@ -228,6 +228,10 @@ class HostStack(
         if (!forUs && !(ip == 0 && proto == Inet.PROTO_UDP)) { count("rx.ip.notforus"); return }
         count("rx.ip")
         if (ip != 0 && src != 0 && sameSubnet(src) && !Inet.isMulticast(src)) learn(src, f.copyOfRange(6, 12))
+        // a group we joined for the phone's apps: they get every datagram, whatever listens here too
+        if (Inet.isMulticast(dst) && dst in groups) {
+            ipSink?.let { count("rx.bridge.group"); it(f.copyOfRange(o, o + total)) }
+        }
         val consumed = when (proto) {
             Inet.PROTO_ICMP -> onIcmp(src, dst, payload)
             Inet.PROTO_UDP -> onUdp(src, dst, payload)

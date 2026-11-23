@@ -24,6 +24,7 @@ import android.os.ParcelFileDescriptor
 import androidx.annotation.RequiresApi
 import androidx.core.app.NotificationCompat
 import com.openmanet.halow.MeshController
+import com.openmanet.halow.core.net.Cot
 import com.tailscale.ipn.App
 import com.tailscale.ipn.MainActivity
 import com.tailscale.ipn.NetworkChangeCallback
@@ -433,7 +434,16 @@ object MeshRouter {
         }
     // Rescue is for radios that take Android's default network; this one never does.
     releaseCellular()
-    Libtailscale.setMeshState(routes.joinToString(","), if (routes.isEmpty()) "" else addr, false)
+    // TAK's multicast groups ride along as host routes, so what a TAK client sends to them on the
+    // VPN interface reaches the mesh, and what the mesh sends to them is delivered there (clients
+    // join their groups on every interface, the VPN's included). Over Ethernet or Wi-Fi the kernel
+    // does this itself, which is why they are only added here.
+    val groupRoutes = if (routes.isEmpty()) emptyList() else Cot.DEFAULT_GROUPS.map { "$it/32" }
+    Libtailscale.setMeshState(
+        (routes + groupRoutes).joinToString(","),
+        if (routes.isEmpty()) "" else addr,
+        false,
+    )
     longwaveUp = routes.isNotEmpty()
     val detail =
         when {

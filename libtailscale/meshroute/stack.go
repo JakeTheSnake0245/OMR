@@ -104,6 +104,15 @@ func (m *meshStack) close() {
 // inject hands an IPv4 packet that left the device to the stack. pkt is
 // not retained.
 func (m *meshStack) inject(pkt []byte, kind netKind) {
+	if kind == netMesh && len(pkt) >= header.IPv4MinimumSize && header.IsV4MulticastAddress(tcpip.AddrFrom4([4]byte(pkt[16:20]))) {
+		// Groups routed to the mesh (TAK's situational awareness) are not flows to
+		// terminate. Over a socket-bound link the kernel carries them natively and
+		// they never get here.
+		if p := activePipe(); p != nil {
+			p.sendMulticast(pkt)
+		}
+		return
+	}
 	if len(pkt) >= header.IPv4MinimumSize && pkt[9] == byte(header.ICMPv4ProtocolNumber) {
 		m.handleICMP(pkt, kind)
 		return

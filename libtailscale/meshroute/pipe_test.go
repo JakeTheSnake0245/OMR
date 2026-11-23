@@ -26,6 +26,7 @@ import (
 // behind the mesh: a TCP echo on 7000 and a UDP echo on 6969, and it answers
 // pings like any IPv4 host.
 type meshPeer struct {
+	s  *stack.Stack
 	ep *channel.Endpoint
 
 	mu      sync.Mutex
@@ -61,7 +62,8 @@ func newMeshPeer(t *testing.T, addr string) *meshPeer {
 		AddressWithPrefix: tcpip.AddrFrom4(a.As4()).WithPrefix(),
 	}, stack.AddressProperties{})
 	s.SetRouteTable([]tcpip.Route{{Destination: header.IPv4EmptySubnet, NIC: 1}})
-	p := &meshPeer{ep: ep}
+	p := &meshPeer{s: s, ep: ep}
+	s.JoinGroup(ipv4.ProtocolNumber, 1, tcpip.AddrFrom4([4]byte{239, 2, 3, 1}))
 
 	full := tcpip.FullAddress{NIC: 1, Addr: tcpip.AddrFrom4(a.As4())}
 	tcpFull, udpFull := full, full
@@ -283,6 +285,88 @@ func TestPipeFollowsAddressChange(t *testing.T) {
 	from, _ := peer.sources()
 	if len(from) != 2 || from[0] != netip.MustParseAddr("10.41.0.146") || from[1] != netip.MustParseAddr("10.41.0.150") {
 		t.Errorf("peer saw sources %v, want .146 then .150", from)
+	}
+}
+
+// TestPipeMulticast: TAK's situational awareness group crosses the pipe both ways. What the apps send to
+// the group (routed to the mesh as a /32) leaves from the device's mesh address; what the mesh sends to
+// it is written to the device, and only for groups the apps asked for. gVisor's forwarder is never offered
+// group traffic, which is why this does not go through the flow relay.
+func TestPipeMulticast(t *testing.T) {
+	peer := pipeForTest(t)
+	SetState("10.41.0.0/16,239.2.3.1/32", "10.41.0.146", false)
+	dev, _ := newDeviceStack(t)
+	group := tcpip.AddrFrom4([4]byte{239, 2, 3, 1})
+
+	// the peer listens on the group
+	heard := make(chan string, 4)
+	rx, err := gonet.DialUDP(peer.s, &tcpip.FullAddress{NIC: 1, Addr: group, Port: 6969}, nil, ipv4.ProtocolNumber)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rx.Close()
+	go func() {
+		buf := make([]byte, 2048)
+		for {
+			n, from, err := rx.ReadFrom(buf)
+			if err != nil {
+				return
+			}
+			heard <- from.String() + " " + string(buf[:n])
+		}
+	}()
+
+	// apps -> mesh
+	tx, err := gonet.DialUDP(dev, nil, &tcpip.FullAddress{NIC: 1, Addr: group, Port: 6969}, ipv4.ProtocolNumber)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Close()
+	if _, err := tx.Write([]byte("sa-from-phone")); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case got := <-heard:
+		if got[:len("10.41.0.146:")] != "10.41.0.146:" || got[len(got)-len("sa-from-phone"):] != "sa-from-phone" {
+			t.Errorf("the peer heard %q; want the datagram from the device's mesh address", got)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("the group datagram never reached the mesh")
+	}
+
+	// mesh -> device
+	toDevice := make(chan []byte, 4)
+	w := func(pkt []byte) { toDevice <- append([]byte(nil), pkt...) }
+	deviceWriter.Store(&w)
+	t.Cleanup(func() { deviceWriter.Store(nil) })
+
+	send := func(group [4]byte, text string) {
+		c, err := gonet.DialUDP(peer.s, &tcpip.FullAddress{NIC: 1, Addr: tcpip.AddrFrom4([4]byte{10, 41, 0, 1})},
+			&tcpip.FullAddress{NIC: 1, Addr: tcpip.AddrFrom4(group), Port: 6969}, ipv4.ProtocolNumber)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer c.Close()
+		c.Write([]byte(text))
+	}
+	send([4]byte{239, 9, 9, 9}, "nobody asked for this group") // not routed: must not reach the apps
+	send([4]byte{239, 2, 3, 1}, "sa-from-mesh")
+	select {
+	case pkt := <-toDevice:
+		ip := header.IPv4(pkt)
+		if !ip.IsValid(len(pkt)) || ip.DestinationAddress() != group || ip.SourceAddress() != tcpip.AddrFrom4([4]byte{10, 41, 0, 1}) {
+			t.Errorf("device got a packet from %v to %v", ip.SourceAddress(), ip.DestinationAddress())
+		}
+		if got := string(ip.Payload()[header.UDPMinimumSize:]); got != "sa-from-mesh" {
+			t.Errorf("device got %q; the unrequested group's datagram may have come first", got)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("the group datagram never reached the device")
+	}
+	select {
+	case pkt := <-toDevice:
+		t.Errorf("a second packet reached the device: % x", pkt[:20])
+	case <-time.After(300 * time.Millisecond):
 	}
 }
 

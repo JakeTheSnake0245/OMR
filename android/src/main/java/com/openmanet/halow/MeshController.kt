@@ -18,6 +18,7 @@ import com.openmanet.halow.core.profile.MeshProfile
 import com.openmanet.halow.core.profile.WpaConfig
 import com.tailscale.ipn.App
 import com.tailscale.ipn.BuildConfig
+import com.tailscale.ipn.mesh.MeshRouter
 import java.io.File
 import java.nio.file.Files
 import java.nio.file.attribute.PosixFilePermissions
@@ -64,6 +65,9 @@ object MeshController {
       val address: String? = null,
       val prefixLength: Int = 0,
   )
+
+  /** Preference (in MeshRouter's file) that turns on the loopback TAK gateway, a fallback. */
+  const val PREF_TAK_GATEWAY = "tak_gateway"
 
   private const val BINARY = "libwpas_halow.so"
   private const val IFNAME = "halow0"
@@ -219,6 +223,9 @@ object MeshController {
    * no multicast), so a loopback gateway relays them; see [TakGateway].
    */
   private fun startGateway(r: Run) {
+    // Off unless asked for: TAK clients join their groups on the VPN interface, which the VPN routes
+    // already serve, and a second path would deliver everything twice.
+    if (!MeshRouter.prefs(App.get()).getBoolean(PREF_TAK_GATEWAY, false)) return
     val gateway =
         TakGateway(
             toMesh = { group, port, payload ->

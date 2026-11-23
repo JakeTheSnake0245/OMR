@@ -175,6 +175,17 @@ func (p *pipeStack) inboundLoop() {
 // deliver gives an arrived packet to whoever wants it: a pending ping, or
 // the stack.
 func (p *pipeStack) deliver(pkt []byte) {
+	if len(pkt) >= header.IPv4MinimumSize && pkt[0]>>4 == 4 && header.IsV4MulticastAddress(tcpip.AddrFrom4([4]byte(pkt[16:20]))) {
+		// A group the apps asked for (TAK's situational awareness, say): there is no
+		// flow of ours to terminate it, so it goes straight to the device, where the
+		// apps that joined the group on the VPN interface hear it.
+		if kind, ok := divertPacket(pkt); ok && kind == netMesh {
+			if w := deviceWriter.Load(); w != nil {
+				(*w)(pkt)
+			}
+		}
+		return
+	}
 	if len(pkt) >= header.IPv4MinimumSize+header.ICMPv4MinimumSize && header.IPv4(pkt).TransportProtocol() == header.ICMPv4ProtocolNumber {
 		ihl := int(pkt[0]&0x0f) * 4
 		if ihl >= header.IPv4MinimumSize && len(pkt) >= ihl+header.ICMPv4MinimumSize {
@@ -245,6 +256,47 @@ func (p *pipeStack) dial(ctx context.Context, network string, dst netip.AddrPort
 		return c, nil
 	}
 	return nil, errors.New("unsupported network " + network)
+}
+
+// sendMulticast sends a UDP datagram the device's apps addressed to a group
+// that is routed to the mesh. gVisor's forwarder is not offered group
+// traffic, so it is passed on as it is, from the device's mesh address (the
+// checksums follow the new source). Anything but plain UDP is dropped: the
+// kernel's own IGMP is not ours to relay, the host stack has joined the
+// groups itself.
+func (p *pipeStack) sendMulticast(pkt []byte) {
+	local, err := p.ensureAddr()
+	if err != nil || len(pkt) < header.IPv4MinimumSize {
+		return
+	}
+	ip := header.IPv4(pkt)
+	total := int(ip.TotalLength())
+	ihl := int(ip.HeaderLength())
+	if !ip.IsValid(len(pkt)) || ip.TransportProtocol() != header.UDPProtocolNumber || total > pipeMTU || ip.More() || ip.FragmentOffset() != 0 || total < ihl+header.UDPMinimumSize {
+		return
+	}
+	out := append([]byte(nil), pkt[:total]...)
+	h := header.IPv4(out)
+	h.SetSourceAddress(tcpip.AddrFrom4(local.As4()))
+	h.SetChecksum(0)
+	h.SetChecksum(^h.CalculateChecksum())
+	udpBytes := out[ihl:]
+	if u := header.UDP(udpBytes); u.Checksum() != 0 { // zero means the sender did not use one
+		u.SetChecksum(0)
+		pseudo := make([]byte, 12+len(udpBytes))
+		copy(pseudo[0:4], out[12:16])
+		copy(pseudo[4:8], out[16:20])
+		pseudo[9] = byte(header.UDPProtocolNumber)
+		pseudo[10], pseudo[11] = byte(len(udpBytes)>>8), byte(len(udpBytes))
+		copy(pseudo[12:], udpBytes)
+		sum := ^checksum(pseudo)
+		if sum == 0 {
+			sum = 0xffff
+		}
+		u.SetChecksum(sum)
+	}
+	pipeTx.Add(1)
+	p.out.WriteMeshPacket(out)
 }
 
 func (p *pipeStack) startPing(key pingKey) chan struct{} {

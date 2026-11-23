@@ -2,7 +2,8 @@
 
 The dongle has no Android network, so nothing in Android's networking can see the mesh. The app's own stack
 (802.11s peer, batman-adv leaf node, IPv4 host) is the only thing on it. This note records how that is joined to
-the apps, and what was learned on the way. Verified on hardware 2026-11-23 against two HD01s.
+the apps, and what was learned on the way. Verified on hardware 2026-11-23 against two HD01s, with ATAK-CIV on the
+phone.
 
 ## Unicast: the packet pipe
 
@@ -33,26 +34,41 @@ app ─▶ VPN TUN ─▶ meshroute.TUN (diverts 10.41.0.0/16) ─▶ gVisor "me
 Measured: `ping` 34–57 ms and an HTTP GET (TCP) to the HD01's web server from a process on the phone; UDP to the
 laptop behind the second HD01; a 1200 byte ping across the mesh.
 
-## Multicast: why a VPN route cannot work, and the gateway
+## Multicast: TAK's groups ride the VPN interface
 
-TAK situational awareness is UDP multicast (239.2.3.1:6969, chat 224.10.10.1:17012). Over Ethernet or Wi-Fi the phone is
-a real LAN client and ATAK uses that interface, so the VPN is not involved. With the dongle:
+TAK situational awareness is UDP multicast (239.2.3.1:6969, chat 224.10.10.1:17012). Over Ethernet or Wi-Fi the phone
+is a real LAN client and ATAK uses that interface, so the VPN is not involved. With the dongle there is no such
+interface, but ATAK joins its groups on **every** interface, the VPN's included (`/proc/net/igmp` shows 239.2.3.1 and
+224.10.10.1 on both `wlan0` and the TUN), and sends on it too. So the VPN carries them, with no setting in ATAK:
 
-* Android's VPN interface is `tun1: <POINTOPOINT,UP,LOWER_UP>` with **no MULTICAST flag**. Java does not list it as
-  multicast capable, apps cannot join groups on it, and an app's own multicast send did not enter the TUN even with a
-  /32 host route for the group in the VPN's table. Relaying groups through the TUN was built and tested in Go and then
-  removed: it could never be reached from an app, and the extra routes could have pulled multicast away from Wi-Fi.
-* gVisor's UDP forwarder is not offered multicast datagrams at all.
+* `MeshRouter` adds the groups to the mesh routes as /32 host routes (only for the LongWave link: over Ethernet or
+  Wi-Fi the kernel does it natively and a route would pull the groups away from the real interface).
+* **To the mesh:** gVisor's UDP forwarder is never offered multicast, so `meshStack.inject` hands group UDP to
+  `pipeStack.sendMulticast`: the packet as the app sent it, source rewritten to the phone's mesh address, checksums
+  redone, out the pipe. `HostStack.sendPacket` frames it to the group's Ethernet address.
+* **From the mesh:** `HostStack` joins the groups on the mesh (IGMP reports, so the HD01s forward them) and gives every
+  datagram for a joined group to `ipSink`. `pipeStack.deliver` writes it into the TUN (`deviceWriter`); apps joined on
+  the VPN interface receive it. Only groups in the mesh routes are delivered.
 
-So `TakGateway` (halow-core) relays over loopback unicast, which any app can use:
+Verified on 2026-11-23: ATAK's own SA (a 287 byte datagram, no ATAK configuration) crossed to the laptop behind the
+second HD01 from the phone's mesh address; a probe from the laptop was heard by a plain app socket joined on the VPN
+interface (the position ATAK is in). The VPN interface name changes between runs (`tun0`, `tun1`).
 
-| Direction | Path |
-|---|---|
-| mesh → ATAK | CoT heard on 239.2.3.1:6969 or 224.10.10.1:17012 → `127.0.0.1:4242` (ATAK's stock `0.0.0.0:4242 udp` input; no setting needed) |
-| ATAK → mesh | ATAK output `127.0.0.1:4243` (UDP; one output to add in ATAK) → chat (`b-t-f*`) to the chat group, everything else to the SA group, from the phone's mesh address |
+**A wrong turn, recorded so it is not repeated.** This was built, then removed on the evidence that the VPN interface
+has no `MULTICAST` flag (`<POINTOPOINT,UP,LOWER_UP>`) and that a test listener, which only joined interfaces Java
+reports as multicast capable, heard nothing. The flag does not stop a join or a send; the test was filtered too
+narrowly. Check `/proc/net/igmp` (who has joined what) before concluding what an app can or cannot do.
 
-Only well-formed CoT events up to 1400 bytes are relayed either way. Both ports are constructor parameters of
-`TakGateway`; the defaults are in `TakGateway.DEFAULT_ATAK_PORT` / `DEFAULT_LISTEN_PORT`.
+### Fallback: loopback gateway
 
-Verified with a fake client on the phone and the laptop behind the second HD01 (SA both ways, from `10.41.0.162`).
-**Not yet verified with ATAK itself**: that ATAK accepts CoT on its default UDP 4242 input, and the output setting.
+`TakGateway` relays between the groups and a TAK client over loopback unicast: mesh CoT to `127.0.0.1:4242` (ATAK's stock
+`0.0.0.0:4242 udp` input), and CoT the client sends to `127.0.0.1:4243` onto the mesh groups (chat to the chat group,
+the rest to SA). For a client that does not join groups on the VPN interface. Off by default (it would deliver
+everything twice); turn on with the `tak_gateway` preference (MeshRouter's preference file) before the mesh starts.
+Only well-formed CoT up to 1400 bytes is relayed.
+
+## Not verified
+
+ATAK's *display* of mesh SA (a contact appearing from the mesh) was not watched: nothing on the mesh was sending SA
+with a position, and an app socket joined the same way stands in for it. The laptop's TAK client (TAKAware) joins only
+its Wi-Fi interface, so it cannot see the mesh from that laptop.

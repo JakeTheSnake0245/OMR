@@ -7,6 +7,7 @@ import (
 	"log"
 	"net/netip"
 	"sync"
+	"sync/atomic"
 
 	"github.com/tailscale/wireguard-go/tun"
 	"tailscale.com/net/tsaddr"
@@ -63,17 +64,27 @@ type TUN struct {
 	stack     *meshStack
 }
 
+// deviceWriter writes an IPv4 packet to the VPN's TUN device, for traffic that
+// arrives from the mesh without a flow of ours to belong to (multicast groups,
+// see pipeStack.deliver).
+var deviceWriter atomic.Pointer[func([]byte)]
+
 // NewTUN returns a TUN wrapping d.
 func NewTUN(d tun.Device) *TUN {
-	return &TUN{Device: d}
+	t := &TUN{Device: d}
+	w := t.writeDevice
+	deviceWriter.Store(&w)
+	return t
+}
+
+func (t *TUN) writeDevice(pkt []byte) {
+	packetsFromStack.Add(1)
+	t.Device.Write([][]byte{pkt}, 0)
 }
 
 func (t *TUN) meshStack() *meshStack {
 	t.stackOnce.Do(func() {
-		s, err := newMeshStack(func(pkt []byte) {
-			packetsFromStack.Add(1)
-			t.Device.Write([][]byte{pkt}, 0)
-		})
+		s, err := newMeshStack(t.writeDevice)
 		if err != nil {
 			log.Printf("mesh: creating stack: %v", err)
 			return
