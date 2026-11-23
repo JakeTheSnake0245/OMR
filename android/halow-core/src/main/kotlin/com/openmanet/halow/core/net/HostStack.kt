@@ -44,6 +44,14 @@ class HostStack(
     /** Called with a description when an address is acquired. */
     @Volatile var onConfigured: ((String) -> Unit)? = null
 
+    /**
+     * Where IPv4 packets addressed to this host go when the stack does not deal with them itself: everything except
+     * ICMP echo requests, replies to its own pings, DHCP, IGMP and UDP for a [listen]ed port. Whole packets, header
+     * included. This is how the phone's own network stack gets TCP and UDP from the mesh. Called inside the stack's
+     * lock, so hand the packet on and return.
+     */
+    @Volatile var ipSink: ((ByteArray) -> Unit)? = null
+
     private val counters = java.util.concurrent.ConcurrentHashMap<String, java.util.concurrent.atomic.AtomicLong>()
 
     private fun count(name: String) = counters.computeIfAbsent(name) { java.util.concurrent.atomic.AtomicLong() }.incrementAndGet()
@@ -220,11 +228,19 @@ class HostStack(
         if (!forUs && !(ip == 0 && proto == Inet.PROTO_UDP)) { count("rx.ip.notforus"); return }
         count("rx.ip")
         if (ip != 0 && src != 0 && sameSubnet(src) && !Inet.isMulticast(src)) learn(src, f.copyOfRange(6, 12))
-        when (proto) {
+        val consumed = when (proto) {
             Inet.PROTO_ICMP -> onIcmp(src, dst, payload)
             Inet.PROTO_UDP -> onUdp(src, dst, payload)
-            Inet.PROTO_IGMP -> onIgmp(payload)
-            else -> count("rx.ip.proto.${proto}")
+            Inet.PROTO_IGMP -> { onIgmp(payload); true }
+            else -> false
+        }
+        if (consumed) return
+        val sink = ipSink
+        if (sink != null && ip != 0 && dst == ip) {
+            count("rx.bridge")
+            sink(f.copyOfRange(o, o + total))
+        } else if (proto != Inet.PROTO_ICMP && proto != Inet.PROTO_UDP) {
+            count("rx.ip.proto.${proto}")
         }
     }
 
@@ -254,41 +270,50 @@ class HostStack(
         count("tx.igmp.${if (type == IGMP_REPORT) "report" else "leave"}")
     }
 
-    private fun onIcmp(src: Int, dst: Int, p: ByteArray) {
-        if (p.size < 8 || Inet.checksum(p, 0, p.size) != 0) { count("rx.icmp.bad"); return }
+    /** Returns true when the message is dealt with here; false leaves it for [ipSink] (replies to the bridge's pings, errors). */
+    private fun onIcmp(src: Int, dst: Int, p: ByteArray): Boolean {
+        if (p.size < 8 || Inet.checksum(p, 0, p.size) != 0) { count("rx.icmp.bad"); return true }
         when (Inet.u8(p, 0)) {
-            8 -> if (dst == ip) { // echo request
-                count("rx.icmp.echo")
-                val reply = p.copyOf()
-                reply[0] = 0
-                Inet.put16(reply, 2, 0)
-                Inet.put16(reply, 2, Inet.checksum(reply, 0, reply.size))
-                sendIp(src, Inet.PROTO_ICMP, 64, reply)
-                count("tx.icmp.reply")
+            8 -> { // echo request
+                if (dst == ip) {
+                    count("rx.icmp.echo")
+                    val reply = p.copyOf()
+                    reply[0] = 0
+                    Inet.put16(reply, 2, 0)
+                    Inet.put16(reply, 2, Inet.checksum(reply, 0, reply.size))
+                    sendIp(src, Inet.PROTO_ICMP, 64, reply)
+                    count("tx.icmp.reply")
+                }
+                return true
             }
-            0 -> { // echo reply
+            0 -> { // echo reply: ours if we asked, else the bridge's
                 val key = (Inet.u16(p, 4) shl 16) or Inet.u16(p, 6)
-                pings.remove(key)?.let { count("rx.icmp.reply"); it.done(nowMs() - it.sentMs) }
+                val ping = pings.remove(key) ?: return false
+                count("rx.icmp.reply")
+                ping.done(nowMs() - ping.sentMs)
+                return true
             }
-            else -> count("rx.icmp.other")
+            else -> { count("rx.icmp.other"); return false }
         }
     }
 
-    private fun onUdp(src: Int, dst: Int, p: ByteArray) {
-        if (p.size < Inet.UDP_HLEN) return
+    /** Returns true when the datagram is dealt with here; false leaves it for [ipSink] (no [listen]er for the port). */
+    private fun onUdp(src: Int, dst: Int, p: ByteArray): Boolean {
+        if (p.size < Inet.UDP_HLEN) return true
         val sport = Inet.u16(p, 0)
         val dport = Inet.u16(p, 2)
         val len = Inet.u16(p, 4)
-        if (len < Inet.UDP_HLEN || len > p.size) { count("rx.udp.bad"); return }
+        if (len < Inet.UDP_HLEN || len > p.size) { count("rx.udp.bad"); return true }
         val data = p.copyOfRange(Inet.UDP_HLEN, len)
         count("rx.udp")
-        if (sport == DHCP_SERVER_PORT && dport == DHCP_CLIENT_PORT) { onDhcp(data); return }
+        if (sport == DHCP_SERVER_PORT && dport == DHCP_CLIENT_PORT) { onDhcp(data); return true }
         val forUs = (ip != 0 && dst == ip) || dst == Inet.LIMITED_BROADCAST || (Inet.isMulticast(dst) && dst in groups) ||
             (ip != 0 && dst == subnetBroadcast())
-        if (!forUs) return
+        if (!forUs) return true
         val h = listeners[dport]
-        if (h == null) { count("rx.udp.noport"); return }
+        if (h == null) { count("rx.udp.noport"); return false }
         h(Udp(src, sport, dst, dport, data))
+        return true
     }
 
     // --- sending ------------------------------------------------------------------------------------------------
@@ -315,6 +340,22 @@ class HostStack(
         pings[(id shl 16) or seq] = PendingPing(now, now + timeoutMs, done)
         count("tx.icmp.echo")
         return sendIp(dst, Inet.PROTO_ICMP, 64, msg)
+    }
+
+    /**
+     * Sends an IPv4 packet built elsewhere (the phone's network stack, see [ipSink]) toward the mesh; the next hop and
+     * its hardware address are worked out here. The packet must carry this host's own address as its source: it was
+     * built for it, and one that is not is dropped rather than sent as someone else.
+     */
+    @Synchronized
+    fun sendPacket(packet: ByteArray): Boolean {
+        if (ip == 0) { count("tx.noaddress"); return false }
+        if (packet.size < Inet.IPV4_HLEN || Inet.u8(packet, 0) shr 4 != 4 || Inet.u16(packet, 2) != packet.size) {
+            count("tx.bridge.bad"); return false
+        }
+        if (Inet.i32(packet, 12) != ip) { count("tx.bridge.badsource"); return false }
+        count("tx.bridge")
+        return route(Inet.i32(packet, 16), packet)
     }
 
     private fun sendIp(dst: Int, proto: Int, ttl: Int, payload: ByteArray): Boolean {

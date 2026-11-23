@@ -32,6 +32,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.selects.select
 import kotlinx.coroutines.withTimeoutOrNull
 
 /**
@@ -58,6 +59,9 @@ object MeshController {
       val detail: String? = null,
       val stats: String? = null,
       val peers: List<String> = emptyList(),
+      /** The phone's IPv4 address on the mesh once it has one (DHCP or static), and its prefix length. */
+      val address: String? = null,
+      val prefixLength: Int = 0,
   )
 
   private const val BINARY = "libwpas_halow.so"
@@ -81,6 +85,13 @@ object MeshController {
      * that touches them from outside (debug commands, later the UI) is run there, in order.
      */
     val commands = Channel<() -> Unit>(Channel.UNLIMITED)
+
+    /**
+     * IPv4 packets from the phone's apps (through the VPN's packet pipe), on their way to the mesh.
+     * Bounded, dropping the oldest, like any congested link: TCP resends, and a flood of UDP cannot
+     * pile up in memory.
+     */
+    val egress = Channel<ByteArray>(512, BufferOverflow.DROP_OLDEST)
     var addressingStarted = false
     val saSeen = HashSet<String>()
 
@@ -96,6 +107,21 @@ object MeshController {
   }
 
   @Volatile private var run: Run? = null
+
+  /**
+   * Where IPv4 packets from the mesh for the phone go: the VPN's packet pipe (set by MeshRouter
+   * while the LongWave link is selected). Runs on the mesh thread, so it must hand the packet over
+   * and return.
+   */
+  @Volatile var packetSink: ((ByteArray) -> Unit)? = null
+
+  /**
+   * An IPv4 packet from the phone's apps for the mesh, source address the phone's own. Safe from
+   * any thread; dropped when the mesh is not running or the queue is full.
+   */
+  fun sendPacket(packet: ByteArray) {
+    run?.egress?.trySend(packet)
+  }
 
   /** Why the active profile cannot be started right now, or null. */
   fun blocker(): String? {
@@ -147,6 +173,7 @@ object MeshController {
     // the phone's own IPv4 host on the mesh: addressing from the profile, TAK's SA group joined
     val host = HostStack(clientMac, node::sendEthernet, log = HaLowLog::line)
     node.ethernetSink = host::onEthernet
+    host.ipSink = { packet -> packetSink?.invoke(packet) }
     val r = Run(profile, vif, node, host, socket, conf)
     host.joinGroup(Inet.ip(Cot.SA_GROUP))
     host.listen(Cot.SA_PORT) { onSa(r, it) }
@@ -252,15 +279,35 @@ object MeshController {
    */
   private suspend fun batman(r: Run) {
     while (scope.isActive && !r.stopping && run === r) {
-      var f = withTimeoutOrNull(50) { r.frames.receive() }
+      // Wake for whichever comes first, so a packet from the phone's apps is not held up waiting
+      // for radio frames (and the other way round); the 50 ms is only the timer tick.
+      withTimeoutOrNull(50) {
+        select<Unit> {
+          r.frames.onReceiveCatching { res ->
+            res.getOrNull()?.let { r.node.onFrame(it) }
+            Unit
+          }
+          r.commands.onReceive { runCommand(it) }
+          r.egress.onReceive {
+            r.host.sendPacket(it)
+            Unit
+          }
+        }
+      }
+      var f = r.frames.tryReceive().getOrNull()
       while (f != null) {
         r.node.onFrame(f)
         f = r.frames.tryReceive().getOrNull()
       }
       var c = r.commands.tryReceive().getOrNull()
       while (c != null) {
-        runCatching { c!!() }.onFailure { HaLowLog.line("mesh: command failed: ${it.message}") }
+        runCommand(c)
         c = r.commands.tryReceive().getOrNull()
+      }
+      var p = r.egress.tryReceive().getOrNull()
+      while (p != null) {
+        r.host.sendPacket(p)
+        p = r.egress.tryReceive().getOrNull()
       }
       if (r.vif.isRunning) {
         r.node.tick()
@@ -277,6 +324,10 @@ object MeshController {
       }
     }
     r.frames.close()
+  }
+
+  private fun runCommand(c: () -> Unit) {
+    runCatching { c() }.onFailure { HaLowLog.line("mesh: command failed: ${it.message}") }
   }
 
   /** Situational awareness seen on the mesh: say so the first time each sender is heard. */
@@ -339,6 +390,8 @@ object MeshController {
               if (up) "beaconing" else "waiting for the supplicant to join the mesh",
               r.vif.stats.toString() + " " + r.node.describe() + " " + r.host.describe(),
               r.peers.sorted(),
+              address = r.host.ip.takeIf { it != 0 }?.let(Inet::ipString),
+              prefixLength = r.host.prefixLength,
           )
     }
   }

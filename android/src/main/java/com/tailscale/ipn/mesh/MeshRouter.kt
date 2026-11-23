@@ -23,6 +23,7 @@ import android.os.Looper
 import android.os.ParcelFileDescriptor
 import androidx.annotation.RequiresApi
 import androidx.core.app.NotificationCompat
+import com.openmanet.halow.MeshController
 import com.tailscale.ipn.App
 import com.tailscale.ipn.MainActivity
 import com.tailscale.ipn.NetworkChangeCallback
@@ -36,9 +37,12 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import libtailscale.Libtailscale
+import libtailscale.MeshPipe
 import org.json.JSONObject
 
 /**
@@ -150,6 +154,8 @@ object MeshRouter {
   private var defaultCallback: ConnectivityManager.NetworkCallback? = null
   private var targetSsid = ""
   private var watchdogJob: Job? = null
+  private var longwaveJob: Job? = null
+  @Volatile private var longwaveUp = false
   private var initialized = false
 
   private val rescueEval = Runnable { evaluate() }
@@ -287,11 +293,7 @@ object MeshRouter {
       return
     }
     if (mode == LinkMode.LONGWAVE) {
-      val halow = com.openmanet.halow.HaLow.ui.value
-      publish(
-          linkDetail =
-              "LongWave dongle: ${halow.headline.lowercase()} (mesh data path not built yet)"
-      )
+      startLongwave()
       return
     }
     when (mode) {
@@ -366,7 +368,95 @@ object MeshRouter {
     publish(linkDetail = detail, error = error)
   }
 
+  // LongWave: the dongle has no Android network. Its mesh is carried by the app's own 802.11s and
+  // batman-adv stack (com.openmanet.halow), whose IPv4 host gets an address from the mesh. Once it
+  // has one, the mesh subnet is routed into the VPN like any other link's, and flows for it leave
+  // through a packet pipe into that host instead of through sockets bound to a network.
+
+  private fun startLongwave() {
+    Libtailscale.setMeshPipe(
+        object : MeshPipe {
+          override fun writeMeshPacket(pkt: ByteArray?) {
+            if (pkt != null) MeshController.sendPacket(pkt)
+          }
+        }
+    )
+    MeshController.packetSink = { Libtailscale.meshPipeInput(it) }
+    longwaveJob =
+        scope.launch {
+          MeshController.state
+              .map { Triple(it.phase, it.address, it.prefixLength) }
+              .distinctUntilChanged()
+              .collect { handler.post { evaluate() } }
+        }
+    evaluateLongwave()
+  }
+
+  private fun stopLongwave() {
+    longwaveJob?.cancel()
+    longwaveJob = null
+    MeshController.packetSink = null
+    Libtailscale.setMeshPipe(null)
+    if (longwaveUp) Libtailscale.setMeshState("", "", false)
+    longwaveUp = false
+  }
+
+  private fun evaluateLongwave() {
+    val st = MeshController.state.value
+    val enabled = prefs.getBoolean(KEY_ENABLED, true)
+    val addr = st.address
+    val up =
+        enabled &&
+            st.phase == MeshController.Phase.RUNNING &&
+            addr != null &&
+            st.prefixLength in MIN_MESH_PREFIX..32
+    var refused: String? = null
+    // Same rule as for any link: the subnet the radio hands out is routed only where it falls
+    // inside the configured mesh ranges.
+    val routes =
+        if (!up) {
+          emptyList()
+        } else {
+          val ranges = meshRanges()
+          if (prefs.getBoolean(KEY_AUTO_SUBNET, true)) {
+            val sub = cidrOf(java.net.InetAddress.getByName(addr).address, st.prefixLength)
+            val inRange = ranges.mapNotNull { intersect(sub, it) }.distinct()
+            if (inRange.isEmpty()) {
+              refused =
+                  "Mesh subnet $sub is outside the mesh ranges (${ranges.joinToString()}) — not routed"
+              TSLog.w(TAG, refused)
+            }
+            inRange
+          } else {
+            ranges
+          }
+        }
+    // Rescue is for radios that take Android's default network; this one never does.
+    releaseCellular()
+    Libtailscale.setMeshState(routes.joinToString(","), if (routes.isEmpty()) "" else addr, false)
+    longwaveUp = routes.isNotEmpty()
+    val detail =
+        when {
+          !enabled -> "mesh routing off"
+          st.phase == MeshController.Phase.FAILED -> "LongWave: the mesh failed to start"
+          st.phase == MeshController.Phase.STOPPED -> "LongWave: mesh not started"
+          st.phase == MeshController.Phase.STARTING -> "LongWave: joining the mesh…"
+          addr == null -> "LongWave: on the mesh, waiting for an address"
+          else -> "up (LongWave: $addr/${st.prefixLength})"
+        }
+    publish(
+        linkDetail = detail,
+        routes = routes,
+        localAddr = addr.takeIf { longwaveUp },
+        interfaceName = "LongWave",
+        prefixLength = if (longwaveUp) st.prefixLength else 0,
+        rescueActive = false,
+        error = refused,
+    )
+  }
+
   private fun stopLinkWatch() {
+    stopLongwave()
     for (cb in listOfNotNull(linkCallback, wifiHoldCallback)) {
       try {
         cm.unregisterNetworkCallback(cb)
@@ -540,6 +630,10 @@ object MeshRouter {
 
   private fun evaluate() {
     handler.removeCallbacks(rescueEval)
+    if (LinkMode.from(prefs.getString(KEY_LINK_MODE, null)) == LinkMode.LONGWAVE) {
+      evaluateLongwave()
+      return
+    }
     val mesh = meshNetwork
     val lp = meshLinkProps
     val enabled = prefs.getBoolean(KEY_ENABLED, true)
@@ -680,7 +774,7 @@ object MeshRouter {
         _status.value.copy(
             enabled = prefs.getBoolean(KEY_ENABLED, true),
             linkMode = LinkMode.from(prefs.getString(KEY_LINK_MODE, null)),
-            linkUp = meshNetwork != null,
+            linkUp = meshNetwork != null || longwaveUp,
             linkDetail = linkDetail,
             routes = routes,
             localAddr = localAddr,

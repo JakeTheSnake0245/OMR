@@ -300,4 +300,120 @@ class HostStackTest {
         assertNull(Cot.parse("hello".toByteArray()))
         assertNull(Cot.parse("<event version=\"2.0\">".toByteArray())) // no uid
     }
+
+    private fun tcpSyn(src: Int, dst: Int): ByteArray {
+        val t = ByteArray(20)
+        Inet.put16(t, 0, 40000); Inet.put16(t, 2, 80); t[12] = 0x50; t[13] = 0x02 // header length 5 words, SYN
+        return Inet.ipv4(src, dst, 6, 64, 5, t)
+    }
+
+    private fun icmpEcho(type: Int, id: Int, seq: Int): ByteArray {
+        val m = ByteArray(12)
+        m[0] = type.toByte(); Inet.put16(m, 4, id); Inet.put16(m, 6, seq)
+        Inet.put16(m, 2, Inet.checksum(m, 0, m.size))
+        return m
+    }
+
+    private fun toUs(r: Rig, packet: ByteArray) = r.host.onEthernet(Inet.ethernet(us, router, Inet.ETH_IPV4, packet))
+
+    @Test
+    fun `packets the stack does not handle itself go to the bridge, whole`() {
+        val r = Rig(us)
+        r.host.configureStatic(myIp, 16, routerIp)
+        val got = ArrayList<ByteArray>()
+        r.host.ipSink = { got += it }
+
+        val syn = tcpSyn(routerIp, myIp)
+        toUs(r, syn)
+        assertContentEquals(syn, got.single(), "TCP goes up untouched")
+
+        val dns = Inet.ipv4(routerIp, myIp, Inet.PROTO_UDP, 64, 6, Inet.udp(routerIp, myIp, 53, 4000, byteArrayOf(1, 2)))
+        toUs(r, dns)
+        assertContentEquals(dns, got.last(), "UDP for a port nobody listens on goes up too")
+        assertEquals(2, got.size)
+
+        var heard = 0
+        r.host.listen(4000) { heard++ }
+        toUs(r, dns)
+        assertEquals(1, heard, "a listener still gets its datagrams")
+        assertEquals(2, got.size, "and the bridge does not see them")
+
+        // an echo request is answered here, whatever the bridge is doing
+        toUs(r, Inet.ipv4(routerIp, myIp, Inet.PROTO_ICMP, 64, 7, icmpEcho(8, 1, 1)))
+        assertEquals(2, got.size)
+        assertEquals(1, r.ipFrames(Inet.PROTO_ICMP).size)
+
+        // an echo reply nobody here asked for belongs to the bridge's own ping
+        val reply = Inet.ipv4(routerIp, myIp, Inet.PROTO_ICMP, 64, 8, icmpEcho(0, 0x1234, 3))
+        toUs(r, reply)
+        assertContentEquals(reply, got.last())
+
+        // packets for other hosts and for groups we have not joined are not ours to hand on
+        toUs(r, tcpSyn(routerIp, Inet.ip("10.41.8.8")))
+        toUs(r, tcpSyn(routerIp, Inet.ip("239.2.3.1")))
+        assertEquals(3, got.size)
+    }
+
+    @Test
+    fun `a reply to the host's own ping stays here`() {
+        val r = Rig(us)
+        r.host.configureStatic(myIp, 16, routerIp)
+        val got = ArrayList<ByteArray>()
+        r.host.ipSink = { got += it }
+        var rtt: Long? = null
+        r.host.ping(routerIp) { rtt = it }
+        r.host.onEthernet(arpReply(router, routerIp, us, myIp))
+        val req = r.ipFrames(Inet.PROTO_ICMP).single()
+        val id = Inet.u16(req, 14 + 20 + 4)
+        val seq = Inet.u16(req, 14 + 20 + 6)
+        r.now += 25
+        toUs(r, Inet.ipv4(routerIp, myIp, Inet.PROTO_ICMP, 64, 9, icmpEcho(0, id, seq)))
+        assertEquals(25L, rtt)
+        assertTrue(got.isEmpty())
+    }
+
+    @Test
+    fun `without a bridge unknown protocols are counted and dropped as before`() {
+        val r = Rig(us)
+        r.host.configureStatic(myIp, 16, routerIp)
+        toUs(r, tcpSyn(routerIp, myIp))
+        assertTrue(r.host.describe().contains("rx.ip.proto.6=1"))
+    }
+
+    @Test
+    fun `the bridge sends with the next hop resolved here, and only from our own address`() {
+        val r = Rig(us)
+        r.host.configureStatic(myIp, 16, routerIp)
+        val peerIp = Inet.ip("10.41.9.9")
+        val peerMac = hex("0e0000000077")
+
+        // on-link: ARP for the destination itself, then the packet goes out unchanged
+        val onLink = tcpSyn(myIp, peerIp)
+        assertTrue(r.host.sendPacket(onLink))
+        assertEquals(0, r.ipFrames(6).size, "held while the address is resolved")
+        assertEquals(peerIp, Inet.i32(r.ofType(Inet.ETH_ARP).last(), 14 + 24))
+        r.host.onEthernet(arpReply(peerMac, peerIp, us, myIp))
+        val f = r.ipFrames(6).single()
+        assertContentEquals(peerMac, f.copyOfRange(0, 6))
+        assertContentEquals(us, f.copyOfRange(6, 12))
+        assertContentEquals(onLink, f.copyOfRange(14, f.size))
+
+        // off-link: through the gateway
+        val offLink = tcpSyn(myIp, Inet.ip("192.168.5.5"))
+        assertTrue(r.host.sendPacket(offLink))
+        assertEquals(routerIp, Inet.i32(r.ofType(Inet.ETH_ARP).last(), 14 + 24))
+        r.host.onEthernet(arpReply(router, routerIp, us, myIp))
+        assertContentEquals(router, r.ipFrames(6).last().copyOfRange(0, 6))
+
+        // a packet from some other address, a short one, and one whose length field lies are refused
+        assertFalse(r.host.sendPacket(tcpSyn(Inet.ip("10.41.1.1"), peerIp)))
+        assertFalse(r.host.sendPacket(ByteArray(10)))
+        assertFalse(r.host.sendPacket(onLink + byteArrayOf(0)))
+        assertTrue(r.host.describe().contains("tx.bridge.badsource=1"))
+        assertEquals(2, r.ipFrames(6).size)
+
+        // and nothing goes out before there is an address
+        val bare = Rig(us)
+        assertFalse(bare.host.sendPacket(onLink))
+    }
 }
