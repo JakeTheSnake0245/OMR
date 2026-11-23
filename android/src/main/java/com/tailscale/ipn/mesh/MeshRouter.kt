@@ -23,7 +23,10 @@ import android.os.Looper
 import android.os.ParcelFileDescriptor
 import androidx.annotation.RequiresApi
 import androidx.core.app.NotificationCompat
+import com.openmanet.halow.HaLow
+import com.openmanet.halow.HaLowLog
 import com.openmanet.halow.MeshController
+import com.openmanet.halow.core.mesh.AutoStart
 import com.tailscale.ipn.App
 import com.tailscale.ipn.MainActivity
 import com.tailscale.ipn.NetworkChangeCallback
@@ -73,6 +76,8 @@ object MeshRouter {
   const val KEY_UPLINK = "uplink"
   const val KEY_GROUPS = "mesh_groups"
   const val KEY_GATEWAY = "mesh_gateway"
+  /** Start the LongWave mesh by itself once the radio is running (default on). */
+  const val KEY_AUTO_START = "mesh_autostart"
   private const val KEY_WIFI_LAST_SUBNET = "wifi_last_subnet"
 
   const val DEFAULT_CIDRS = "10.41.0.0/16" // OpenMANET's mesh subnet
@@ -102,6 +107,9 @@ object MeshRouter {
 
   /** The widest subnet that may be routed to the mesh. Must match meshroute.MinMeshPrefixBits. */
   private const val MIN_MESH_PREFIX = 8
+
+  /** How often the auto-start watcher looks at the radio and the mesh. */
+  private const val AUTO_START_POLL_MS = 2_000L
   /** Tailscale's address range; never routed to the mesh. */
   private const val TAILNET_CIDR = "100.64.0.0/10"
 
@@ -188,6 +196,7 @@ object MeshRouter {
   private var targetSsid = ""
   private var watchdogJob: Job? = null
   private var longwaveJob: Job? = null
+  private var autoStartJob: Job? = null
   @Volatile private var longwaveUp = false
   @Volatile private var uplinkActive = false
   private var initialized = false
@@ -435,10 +444,49 @@ object MeshRouter {
               .distinctUntilChanged()
               .collect { handler.post { evaluate() } }
         }
+    startAutoMesh()
     evaluateLongwave()
   }
 
+  /**
+   * LongWave comes up by itself: while it is the chosen link and the radio is running, the mesh is
+   * started, and started again if it fails or stops, unless the person stopped it on purpose or
+   * turned this off (see [AutoStart] for the rules and the back-off). Nobody in the field should
+   * have to find a button in the radio settings for it.
+   */
+  private fun startAutoMesh() {
+    autoStartJob?.cancel()
+    autoStartJob =
+        scope.launch {
+          var lastRefusal: String? = null
+          while (isActive) {
+            delay(AUTO_START_POLL_MS)
+            val mesh = AutoStart.Mesh.valueOf(MeshController.state.value.phase.name)
+            val go =
+                MeshController.autoStart.shouldStart(
+                    System.currentTimeMillis(),
+                    HaLow.ui.value.phase == HaLow.Phase.RUNNING,
+                    mesh,
+                    prefs.getBoolean(KEY_AUTO_START, true),
+                )
+            if (!go) continue
+            HaLowLog.line("mesh: starting automatically (the radio is running)")
+            val refused = MeshController.start()
+            if (refused != null) {
+              MeshController.autoStart.startRefused(System.currentTimeMillis())
+              // say it once per reason, not on every retry
+              if (refused != lastRefusal) HaLowLog.line("mesh: automatic start refused — $refused")
+              lastRefusal = refused
+            } else {
+              lastRefusal = null
+            }
+          }
+        }
+  }
+
   private fun stopLongwave() {
+    autoStartJob?.cancel()
+    autoStartJob = null
     longwaveJob?.cancel()
     longwaveJob = null
     MeshController.packetSink = null

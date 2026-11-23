@@ -126,6 +126,22 @@ configuration, not something the phone can change.
 Open design question: how the mesh reaches the services when it is away from home (a base station with a backhaul that
 NATs, a base station that is itself a tailnet node, or the services on the mesh). The uplink covers the first.
 
+## The mesh starts by itself
+
+The radio boots on its own when the dongle is plugged in (`autoBoot`, default on), but the mesh used to start only from a
+button in the radio settings: a plugged-in dongle with a running radio and no mesh, and nothing on the main screens
+saying how to get one. Now, while LongWave is the chosen link, `MeshRouter.startAutoMesh` polls every 2 s and starts the
+mesh whenever the radio is running and the mesh is stopped or failed (`core/mesh/AutoStart.kt`, 11 unit tests):
+
+- a failed or refused start backs off 5 s, 10 s, 20 s … up to 60 s, and a mesh that comes up resets it;
+- Stop (the button, or the debug command) is respected until the dongle is unplugged or the radio reboots, or Start is
+  pressed again;
+- Mesh page → "Start the mesh automatically" (`mesh_autostart`, default on) turns it off.
+
+Verified on both phones: after an app reinstall and relaunch, with no command sent, the log shows
+`mesh: starting automatically (the radio is running)` about 4 s later and the link comes up (10.41.0.162, 29 ms to the
+base); a Stop stayed stopped for 15 s and Start brought it back.
+
 ## Not verified
 
 ATAK's *display* of mesh SA (a contact appearing from the mesh) was not watched: nothing on the mesh was sending SA

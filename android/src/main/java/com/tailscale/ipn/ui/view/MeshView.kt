@@ -125,6 +125,7 @@ fun MeshView(
     mutableStateOf(prefs.getString(MeshRouter.KEY_GROUPS, MeshRouter.DEFAULT_GROUPS)!!)
   }
   var gateway by remember { mutableStateOf(prefs.getString(MeshRouter.KEY_GATEWAY, "")!!) }
+  var autoMesh by remember { mutableStateOf(prefs.getBoolean(MeshRouter.KEY_AUTO_START, true)) }
   var offlineMap by remember { mutableStateOf(MeshRouter.offlineMapEnabled(context)) }
   var offlineMapWiped by remember { mutableStateOf(false) }
 
@@ -338,6 +339,15 @@ fun MeshView(
                 haLowColor(halow.phase),
             )
             SubtleText(stringResource(R.string.mesh_longwave_note))
+            Setting.Switch(
+                R.string.mesh_autostart,
+                subtitle = stringResource(R.string.mesh_autostart_subtitle),
+                isOn = autoMesh,
+                onToggle = {
+                  autoMesh = it
+                  save { putBoolean(MeshRouter.KEY_AUTO_START, it) }
+                },
+            )
             ButtonRow {
               Button(onClick = onHaLow) { Text(stringResource(R.string.halow_title)) }
               OutlinedButton(onClick = onHaLowRadio) {

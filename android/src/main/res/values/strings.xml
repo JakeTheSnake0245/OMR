@@ -444,6 +444,8 @@
     <string name="mesh_groups_help">Multicast can\'t be routed like a subnet, so a LongWave mesh carries the groups listed here between the mesh and your apps. Default: TAK\'s situational awareness and chat.</string>
     <string name="mesh_gateway">Gateway for traffic leaving the mesh</string>
     <string name="mesh_gateway_help">Blank uses the router the mesh gives out. Set it to your base station\'s address (for example 10.41.0.1) if the node that answers first is not the one with the internet.</string>
+    <string name="mesh_autostart">Start the mesh automatically</string>
+    <string name="mesh_autostart_subtitle">Join the mesh as soon as the dongle\'s radio is running, and again if it drops or fails. If you stop the mesh yourself it stays stopped until the dongle is unplugged and plugged in again.</string>
     <string name="mesh_uplink_header">Mesh uplink</string>
     <string name="mesh_uplink_off">Off</string>
     <string name="mesh_uplink_auto">When there\'s no other network</string>

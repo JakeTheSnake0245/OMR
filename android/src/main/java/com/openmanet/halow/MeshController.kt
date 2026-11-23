@@ -6,6 +6,7 @@ import android.net.LocalServerSocket
 import android.net.LocalSocket
 import com.openmanet.halow.core.batman.BatmanNode
 import com.openmanet.halow.core.batman.MeshVifTransport
+import com.openmanet.halow.core.mesh.AutoStart
 import com.openmanet.halow.core.mesh.MeshData
 import com.openmanet.halow.core.mesh.MeshVif
 import com.openmanet.halow.core.mesh.WpasBridgeServer
@@ -74,6 +75,12 @@ object MeshController {
 
   private val _state = MutableStateFlow(State())
   val state: StateFlow<State> = _state
+
+  /**
+   * When the mesh starts by itself (see [AutoStart]); the router polls it. [stop] records that the
+   * person stopped the mesh on purpose, [start] clears it.
+   */
+  val autoStart = AutoStart()
 
   private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
@@ -152,6 +159,7 @@ object MeshController {
   /** Starts the active profile. Returns an error message, or null when startup was begun. */
   @Synchronized
   fun start(): String? {
+    autoStart.userStopped = false
     if (run != null) return "The mesh is already running."
     blocker()?.let {
       return it
@@ -245,6 +253,9 @@ object MeshController {
   }
 
   fun stop() {
+    // Every caller is a person (the Stop button, the debug command): do not start it again behind
+    // their back until the dongle is replugged.
+    autoStart.userStopped = true
     val r = synchronized(this) { run } ?: return
     r.stopping = true
     HaLowLog.line("mesh: stopping")
