@@ -341,7 +341,7 @@ object MeshController {
   }
 
   /** Echo request to [address] from the phone's mesh host; the result goes to the log. */
-  fun ping(address: String): String? {
+  fun ping(address: String, size: Int = 32): String? {
     val r = run ?: return "The mesh is not running."
     val ip =
         try {
@@ -350,8 +350,10 @@ object MeshController {
           return "Not an IPv4 address."
         }
     r.commands.trySend {
-      r.host.ping(ip) { rtt ->
-        HaLowLog.line("mesh: ping $address " + (if (rtt != null) "$rtt ms" else "timed out"))
+      r.host.ping(ip, size.coerceIn(0, 1400)) { rtt ->
+        HaLowLog.line(
+            "mesh: ping $address ($size B) " + (if (rtt != null) "$rtt ms" else "timed out")
+        )
       }
     }
     return null

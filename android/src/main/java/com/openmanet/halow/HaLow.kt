@@ -388,8 +388,23 @@ object HaLow {
                     )
                 "mesh_status" -> MeshController.state.value.let { HaLowLog.line("mesh: $it") }
                 "mesh_ping" ->
-                    MeshController.ping(intent.getStringExtra("ip") ?: "")?.let {
-                      HaLowLog.line("mesh: $it")
+                    MeshController.ping(
+                            intent.getStringExtra("ip") ?: "",
+                            intent.getIntExtra("size", 32),
+                        )
+                        ?.let { HaLowLog.line("mesh: $it") }
+                // Choose how the VPN reaches the mesh (ethernet, wifi, hotspot, longwave).
+                "mesh_link" ->
+                    intent.getStringExtra("mode")?.let { mode ->
+                      val router = com.tailscale.ipn.mesh.MeshRouter
+                      router.prefs(app).edit().putString(router.KEY_LINK_MODE, mode).apply()
+                      router.settingsChanged()
+                      HaLowLog.line("mesh: link mode $mode")
+                    }
+                // What the VPN side makes of the mesh: link state, routes and packet counters.
+                "mesh_net" ->
+                    com.tailscale.ipn.mesh.MeshRouter.let {
+                      HaLowLog.line("mesh: net ${it.status.value} ${it.counters()}")
                     }
                 "mesh_probe" -> MeshController.probeTak()?.let { HaLowLog.line("mesh: $it") }
               }
