@@ -92,6 +92,40 @@ rebuild resets the connections of every app using the VPN. Now it runs only when
 whether or not the mesh is joined (a flow to the mesh with no lease is refused at once). This is inferred from the
 code, not reproduced from logs.
 
+## The stale VPN interface, and what actually caused it
+
+Symptom: a second `tunN` with the live VPN's address, DOWN, left on the phone; ATAK's multicast joins then failed
+(it joins by interface *address*: error 98) and the tailnet went dead. Wrong first explanations: "the app was killed
+with the VPN up" (a SIGKILL, with or without the mesh and its supplicant child, leaves nothing behind). Reproduced by
+forcing a burst of VPN rebuilds (mesh route changes arrive in bursts).
+
+Cause: `multiTUN`, the device that swaps Android VPN interfaces, kept a queue. A new device asked only the newest to
+stop, and when the running device finished it started *the last one in the queue*, so a device in the middle was never
+closed (its descriptor kept the kernel interface alive) and its reader, blocked on a dead descriptor, stalled the pump
+behind it. Shutdown also waited forever on a device that never ran. Fixed by rewriting it as `libtailscale/multitun`:
+the newest device serves all traffic, a replaced one is stopped and closed at once, every device is closed exactly once
+(also on Shutdown/Close), and a read error from a device Android revoked just before its replacement is held back
+briefly. Tests run against a fake device with the race detector, and fail on the old code. On a phone, 24 forced
+rebuilds leave one interface and a working tailnet. `MeshRouter` also warns on the Mesh page if a stale `tun` with the
+live address ever shows up again.
+
+## Mesh uplink: reaching the tailnet with nothing but the dongle
+
+Setting (Mesh page, LongWave only): off / only when there's no other network (default) / always. While active, traffic
+for the rest of the IPv4 world leaves through the pipe to the mesh gateway: the VPN carries `0.0.0.0/1` and
+`128.0.0.0/1`, Tailscale's own sockets are left unprotected so they enter the VPN (control, relay, WireGuard),
+magicsock's WireGuard/disco packets go through the pipe socket from the advertised port, and DNS uses the base config.
+The tailnet range always stays with WireGuard. `meshroute.SetUplink`, net kind `netUplink`.
+
+Verified on a phone: with it on, the status shows "Mesh gateway" and Tailscale's connections to its relay servers go
+out through the dongle. The gateway node (10.41.254.113, the router DHCP hands out) answered each with *connection
+refused*, and pings to the internet from the mesh host time out, while pings to the HD01s answer. So the node's firewall
+rejects mesh→WAN forwarding: it needs a forwarding rule from the mesh zone to the uplink, with NAT. That is node
+configuration, not something the phone can change.
+
+Open design question: how the mesh reaches the services when it is away from home (a base station with a backhaul that
+NATs, a base station that is itself a tailnet node, or the services on the mesh). The uplink covers the first.
+
 ## Not verified
 
 ATAK's *display* of mesh SA (a contact appearing from the mesh) was not watched: nothing on the mesh was sending SA
