@@ -36,6 +36,10 @@ func ListenPacket(ctx context.Context, network, addr string, lc *net.ListenConfi
 	if network != "udp4" || !s.Active() || !s.LocalAddr.IsValid() {
 		return primary, nil
 	}
+	if activePipe() != nil {
+		// A pipe link has no Android network for a second socket to bind to.
+		return primary, nil
+	}
 	mlc := net.ListenConfig{Control: bindControl(netMesh)}
 	mpc, err := mlc.ListenPacket(ctx, "udp4", net.JoinHostPort(s.LocalAddr.String(), "0"))
 	if err != nil {

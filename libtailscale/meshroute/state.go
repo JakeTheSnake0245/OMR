@@ -194,6 +194,8 @@ func StatsJSON() string {
 		"toInternet":  packetsToInternet.Load(),
 		"dialErrors":  dialErrors.Load(),
 		"lastDialErr": errText,
+		"pipeTx":      pipeTx.Load(),
+		"pipeRx":      pipeRx.Load(),
 	})
 	return string(b)
 }

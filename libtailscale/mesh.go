@@ -75,6 +75,30 @@ func SetMeshState(prefixes, localAddr string, rescue bool) {
 	}
 }
 
+// MeshPipe is a mesh link the app drives itself, such as the LongWave USB
+// dongle, which has no Android network. See meshroute.Pipe.
+type MeshPipe interface {
+	// WriteMeshPacket sends one IPv4 packet toward the mesh.
+	WriteMeshPacket(pkt []byte)
+}
+
+// SetMeshPipe attaches a pipe mesh link, or detaches it when p is null. While
+// one is attached, flows for the mesh subnets leave through it instead of
+// through sockets bound to an Android network. The device's mesh address is
+// the localAddr given to SetMeshState.
+func SetMeshPipe(p MeshPipe) {
+	if p == nil {
+		meshroute.SetPipe(nil)
+		return
+	}
+	meshroute.SetPipe(p)
+}
+
+// MeshPipeInput hands the stack an IPv4 packet that arrived from the pipe.
+func MeshPipeInput(pkt []byte) {
+	meshroute.PipeInput(pkt)
+}
+
 // MeshStatsJSON returns mesh packet counters for the app's status display.
 func MeshStatsJSON() string {
 	return meshroute.StatsJSON()

@@ -163,16 +163,24 @@ func (m *meshStack) acceptTCP(r *tcp.ForwarderRequest) {
 	r.Complete(false)
 	ep.SocketOptions().SetKeepAlive(true)
 	client := gonet.NewTCPConn(&wq, ep)
-	proxyTCP(client, remote.(*net.TCPConn))
+	proxyTCP(client, remote)
 }
 
-func proxyTCP(client *gonet.TCPConn, remote *net.TCPConn) {
+// proxyTCP copies both ways between the app's connection and the one that
+// leaves the device, until both directions are done. remote is a socket or,
+// across a pipe, a connection on the pipe stack.
+func proxyTCP(client *gonet.TCPConn, remote net.Conn) {
+	closeWrite := func() {
+		if cw, ok := remote.(interface{ CloseWrite() error }); ok {
+			cw.CloseWrite()
+		}
+	}
 	var wg sync.WaitGroup
 	wg.Add(1)
 	go func() {
 		defer wg.Done()
 		io.Copy(remote, client)
-		remote.CloseWrite()
+		closeWrite()
 	}()
 	io.Copy(client, remote)
 	client.CloseWrite()
@@ -205,7 +213,7 @@ func (m *meshStack) relayUDP(client *gonet.UDPConn, dst netip.AddrPort, kind net
 		noteDialError(kind, err)
 		return
 	}
-	remote := conn.(*net.UDPConn)
+	remote := conn
 	defer remote.Close()
 
 	idle := meshUDPIdleTimeout
@@ -267,6 +275,12 @@ func dialBound(ctx context.Context, kind netKind, network string, dst netip.Addr
 	if testHookMeshDial != nil {
 		dst = testHookMeshDial(dst)
 	}
+	if kind == netMesh {
+		// A mesh link the app drives itself has no Android network to bind to.
+		if p := activePipe(); p != nil {
+			return p.dial(ctx, network, dst)
+		}
+	}
 	d := net.Dialer{
 		Timeout: meshTCPDialTimeout,
 		Control: bindControl(kind),
@@ -308,7 +322,13 @@ func (m *meshStack) handleICMP(pkt []byte, kind netKind) {
 	req := append([]byte(nil), pkt...)
 	go func() {
 		defer m.pingSem.Release()
-		if reply := pingOver(kind, req, ihl); reply != nil {
+		var reply []byte
+		if p := activePipe(); p != nil && kind == netMesh {
+			reply = p.ping(req, ihl)
+		} else {
+			reply = pingOver(kind, req, ihl)
+		}
+		if reply != nil {
 			m.writeTUN(reply)
 		}
 	}()
@@ -316,6 +336,11 @@ func (m *meshStack) handleICMP(pkt []byte, kind netKind) {
 
 // buildEchoReply builds an IPv4 ICMP echo reply packet from src to dst.
 func buildEchoReply(src, dst [4]byte, id, seq uint16, payload []byte) []byte {
+	return buildEcho(header.ICMPv4EchoReply, src, dst, id, seq, payload)
+}
+
+// buildEcho builds an IPv4 ICMP echo request or reply packet from src to dst.
+func buildEcho(typ header.ICMPv4Type, src, dst [4]byte, id, seq uint16, payload []byte) []byte {
 	total := header.IPv4MinimumSize + header.ICMPv4MinimumSize + len(payload)
 	b := make([]byte, total)
 	ip := header.IPv4(b)
@@ -328,7 +353,7 @@ func buildEchoReply(src, dst [4]byte, id, seq uint16, payload []byte) []byte {
 	})
 	ip.SetChecksum(^ip.CalculateChecksum())
 	icmp := header.ICMPv4(b[header.IPv4MinimumSize:])
-	icmp.SetType(header.ICMPv4EchoReply)
+	icmp.SetType(typ)
 	icmp.SetCode(0)
 	icmp.SetIdent(id)
 	icmp.SetSequence(seq)
