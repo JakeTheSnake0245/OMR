@@ -67,6 +67,31 @@ the rest to SA). For a client that does not join groups on the VPN interface. Of
 everything twice); turn on with the `tak_gateway` preference (MeshRouter's preference file) before the mesh starts.
 Only well-formed CoT up to 1400 bytes is relayed.
 
+## Tailnet peers over the mesh (what ATAK's chats and server session need)
+
+ATAK advertises its **tailnet address** (`100.64.0.x:4242:tcp`, seen in its SA on the mesh) as its contact endpoint, so a
+direct chat is a TCP connection to the peer's tailnet address. On an Ethernet or Wi-Fi mesh link Tailscale reaches such
+a peer directly over the mesh (magicsock's second socket, bound to the mesh network, plus the mesh address advertised as
+a local endpoint). The pipe has to provide the same two things:
+
+* `meshroute.ListenPacket`: with a pipe attached, magicsock's UDP socket is paired with a socket on the pipe stack
+  bound to the **same port** (`pipeUDP`, any address, so it can exist before a lease). Peers on the mesh see traffic
+  from the advertised port and what they send to it is read by magicsock.
+* `meshroute.PipeInterface` / `App.getInterfaces`: Android has no interface for the dongle, so the mesh address is
+  listed as a pseudo interface `longwave0` in the list given to netmon; that is what makes magicsock advertise it.
+  The backend injects a netmon event and rebinds when the address, or the pipe itself (`PipeGeneration`), changes.
+
+Peers learn each other's mesh endpoint from the control server like any other endpoint, so the **first time** both
+devices need to be online together; after that the cached netmap carries it and the mesh alone is enough.
+
+### Why the TAK server session could drop when the mesh stopped
+
+`updateTUN` always builds a new VPN interface, and every mesh state change ran it, even a new DHCP address alone. A
+rebuild resets the connections of every app using the VPN. Now it runs only when the routes change
+(`State.RouteKey`: prefixes and rescue), and while LongWave is the selected link its configured ranges stay routed
+whether or not the mesh is joined (a flow to the mesh with no lease is refused at once). This is inferred from the
+code, not reproduced from logs.
+
 ## Not verified
 
 ATAK's *display* of mesh SA (a contact appearing from the mesh) was not watched: nothing on the mesh was sending SA
