@@ -16,7 +16,8 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -29,10 +30,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.FilterChip
-import androidx.compose.material3.ListItem
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -85,12 +83,21 @@ private fun StatusDot(color: Color) {
   Box(Modifier.size(12.dp).background(color, CircleShape))
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
-fun MeshView(onBack: () -> Unit) {
+fun MeshView(
+    onBack: () -> Unit,
+    onNodeGui: () -> Unit = {},
+    onHaLow: () -> Unit = {},
+    onHaLowRadio: () -> Unit = {},
+) {
   val context = LocalContext.current
   val prefs = remember { MeshRouter.prefs(context) }
   val status by MeshRouter.status.collectAsState()
   val scope = rememberCoroutineScope()
+  // The LongWave option only exists while a LongWave-type USB dongle is plugged in.
+  val halow by com.openmanet.halow.HaLow.ui.collectAsState()
+  val dongleAttached = halow.phase != com.openmanet.halow.HaLow.Phase.NO_DEVICE
 
   var enabled by remember { mutableStateOf(prefs.getBoolean(MeshRouter.KEY_ENABLED, true)) }
   var linkMode by remember {
@@ -207,11 +214,18 @@ fun MeshView(onBack: () -> Unit) {
       item("link") {
         Lists.SectionDivider()
         Lists.MutedHeader(stringResource(R.string.mesh_link_header))
-        Row(
+        // Wraps rather than scrolls: a hidden fourth option (LongWave) would never be found.
+        FlowRow(
             horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
             modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
         ) {
-          for (mode in LinkMode.entries) {
+          // LongWave stays visible if it is the selected mode, so it can always be switched away
+          // from.
+          for (mode in
+              LinkMode.entries.filter {
+                it != LinkMode.LONGWAVE || dongleAttached || linkMode == LinkMode.LONGWAVE
+              }) {
             FilterChip(
                 selected = linkMode == mode,
                 onClick = {
@@ -228,6 +242,7 @@ fun MeshView(onBack: () -> Unit) {
                   LinkMode.ETHERNET -> R.string.mesh_link_ethernet_help
                   LinkMode.WIFI -> R.string.mesh_link_wifi_help
                   LinkMode.HOTSPOT -> R.string.mesh_link_hotspot_help
+                  LinkMode.LONGWAVE -> R.string.mesh_link_longwave_help
                 }
             ),
             style = MaterialTheme.typography.bodySmall,
@@ -305,7 +320,28 @@ fun MeshView(onBack: () -> Unit) {
               }
             }
           }
+          LinkMode.LONGWAVE -> {
+            StatusRow(
+                stringResource(R.string.halow_dongle),
+                halow.headline,
+                haLowColor(halow.phase),
+            )
+            SubtleText(stringResource(R.string.mesh_longwave_note))
+            ButtonRow {
+              Button(onClick = onHaLow) { Text(stringResource(R.string.halow_title)) }
+              OutlinedButton(onClick = onHaLowRadio) {
+                Text(stringResource(R.string.halow_radio_title))
+              }
+            }
+          }
         }
+        // HD01s and Pis running OpenMANET are reached over Ethernet / Wi-Fi: open their own web
+        // GUI.
+        NavRow(
+            stringResource(R.string.halow_nodes_title),
+            stringResource(R.string.halow_nodes_subtitle),
+            onNodeGui,
+        )
       }
 
       item("subnets") {
@@ -321,10 +357,14 @@ fun MeshView(onBack: () -> Unit) {
             },
         )
         val problems =
-            cidrs.split(',').map { it.trim() }.filter { it.isNotEmpty() }.mapNotNull { c ->
-              val norm = MeshRouter.normalizeCidr(c) ?: return@mapNotNull "$c: not a CIDR"
-              MeshRouter.unsafeReason(norm)?.let { "$c: $it" }
-            }
+            cidrs
+                .split(',')
+                .map { it.trim() }
+                .filter { it.isNotEmpty() }
+                .mapNotNull { c ->
+                  val norm = MeshRouter.normalizeCidr(c) ?: return@mapNotNull "$c: not a CIDR"
+                  MeshRouter.unsafeReason(norm)?.let { "$c: $it" }
+                }
         val valid = problems.isEmpty() && MeshRouter.parseCidrs(cidrs).isNotEmpty()
         FieldRow {
           OutlinedTextField(
@@ -482,11 +522,12 @@ internal fun linkModeLabel(mode: LinkMode) =
           LinkMode.ETHERNET -> R.string.mesh_link_ethernet
           LinkMode.WIFI -> R.string.mesh_link_wifi
           LinkMode.HOTSPOT -> R.string.mesh_link_hotspot
+          LinkMode.LONGWAVE -> R.string.mesh_link_longwave
         }
     )
 
 @Composable
-private fun StatusRow(label: String, value: String, color: Color) {
+internal fun StatusRow(label: String, value: String, color: Color) {
   Row(
       verticalAlignment = Alignment.CenterVertically,
       modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp),
@@ -499,7 +540,7 @@ private fun StatusRow(label: String, value: String, color: Color) {
 }
 
 @Composable
-private fun ErrorText(text: String) {
+internal fun ErrorText(text: String) {
   Text(
       text,
       color = MaterialTheme.colorScheme.error,
@@ -509,12 +550,14 @@ private fun ErrorText(text: String) {
 }
 
 @Composable
-private fun FieldRow(content: @Composable androidx.compose.foundation.layout.RowScope.() -> Unit) {
+internal fun FieldRow(content: @Composable androidx.compose.foundation.layout.RowScope.() -> Unit) {
   Row(modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp)) { content() }
 }
 
 @Composable
-private fun ButtonRow(content: @Composable androidx.compose.foundation.layout.RowScope.() -> Unit) {
+internal fun ButtonRow(
+    content: @Composable androidx.compose.foundation.layout.RowScope.() -> Unit
+) {
   Row(
       horizontalArrangement = Arrangement.spacedBy(8.dp),
       modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),

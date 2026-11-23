@@ -128,6 +128,7 @@ data class MainViewNavigation(
     val onNavigateToHealth: () -> Unit,
     val onNavigateToSearch: () -> Unit,
     val onNavigateToMesh: () -> Unit,
+    val onNavigateToHaLow: () -> Unit,
     val onNavigateToCustomControl: () -> Unit,
     val onNavigateToDevices: () -> Unit,
 )
@@ -247,6 +248,7 @@ fun MainView(
                 viewModel = viewModel,
                 onNavigateToDevices = navigation.onNavigateToDevices,
                 onNavigateToMesh = navigation.onNavigateToMesh,
+                onNavigateToHaLow = navigation.onNavigateToHaLow,
             )
           }
           // OpenRoute: offline (e.g. radio only), the backend starts from its cached tailnet
@@ -260,6 +262,7 @@ fun MainView(
                     viewModel = viewModel,
                     onNavigateToDevices = navigation.onNavigateToDevices,
                     onNavigateToMesh = navigation.onNavigateToMesh,
+                    onNavigateToHaLow = navigation.onNavigateToHaLow,
                 )
               } else {
                 StartingView()
@@ -1140,6 +1143,7 @@ fun MainViewPreview() {
           onNavigateToHealth = {},
           onNavigateToSearch = {},
           onNavigateToMesh = {},
+          onNavigateToHaLow = {},
           onNavigateToCustomControl = {},
           onNavigateToDevices = {},
       ),

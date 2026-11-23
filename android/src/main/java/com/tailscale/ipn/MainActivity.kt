@@ -56,6 +56,7 @@ import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
+import com.openmanet.halow.HaLow
 import com.tailscale.ipn.mdm.MDMSettings
 import com.tailscale.ipn.mdm.ShowHide
 import com.tailscale.ipn.ui.model.Ipn
@@ -70,6 +71,10 @@ import com.tailscale.ipn.ui.view.BugReportView
 import com.tailscale.ipn.ui.view.DNSSettingsView
 import com.tailscale.ipn.ui.view.DevicesView
 import com.tailscale.ipn.ui.view.ExitNodePicker
+import com.tailscale.ipn.ui.view.HaLowNodeWebView
+import com.tailscale.ipn.ui.view.HaLowNodesView
+import com.tailscale.ipn.ui.view.HaLowRadioView
+import com.tailscale.ipn.ui.view.HaLowView
 import com.tailscale.ipn.ui.view.HealthView
 import com.tailscale.ipn.ui.view.IntroView
 import com.tailscale.ipn.ui.view.LoginQRView
@@ -143,6 +148,8 @@ class MainActivity : ComponentActivity() {
     super.onCreate(savedInstanceState)
 
     pendingDeepLink = deepLinkUri(intent)
+    // OpenMANET_Route: launched by plugging in the HaLow dongle.
+    HaLow.handleIntent(intent)
 
     // grab app to make sure it initializes
     App.get()
@@ -334,6 +341,7 @@ class MainActivity : ComponentActivity() {
                         navController.navigate("search")
                       },
                       onNavigateToMesh = { navController.navigate("mesh") },
+                      onNavigateToHaLow = { navController.navigate("halow") },
                       onNavigateToCustomControl = {
                         navController.navigate("loginWithCustomControl")
                       },
@@ -351,6 +359,7 @@ class MainActivity : ComponentActivity() {
                       onNavigateToManagedBy = { navController.navigate("managedBy") },
                       onNavigateToUserSwitcher = { navController.navigate("userSwitcher") },
                       onNavigateToPermissions = { navController.navigate("permissions") },
+                      onNavigateToHaLow = { navController.navigate("halow") },
                       onBackToSettings = backTo("settings"),
                       onNavigateBackHome = backTo("main"),
                   )
@@ -397,7 +406,34 @@ class MainActivity : ComponentActivity() {
               }
               composable("exitNodes") { ExitNodePicker(exitNodePickerNav) }
               composable("health") { HealthView(backTo("main")) }
-              composable("mesh") { MeshView(backTo("main")) }
+              composable("mesh") {
+                MeshView(
+                    onBack = backTo("main"),
+                    onNodeGui = { navController.navigate("halowNodes") },
+                    onHaLow = { navController.navigate("halow") },
+                    onHaLowRadio = { navController.navigate("halowRadio") },
+                )
+              }
+              // OpenMANET_Route: HaLow USB dongle + radio settings + node web GUI.
+              composable("halow") {
+                HaLowView(
+                    onBack = { navController.popBackStack() },
+                    onRadioSettings = { navController.navigate("halowRadio") },
+                    onNodeGui = { navController.navigate("halowNodes") },
+                )
+              }
+              composable("halowRadio") { HaLowRadioView { navController.popBackStack() } }
+              composable("halowNodes") {
+                HaLowNodesView(
+                    onBack = { navController.popBackStack() },
+                    onOpen = { navController.navigate("halowNode/$it") },
+                )
+              }
+              composable("halowNode/{id}") { entry ->
+                HaLowNodeWebView(entry.arguments?.getString("id").orEmpty()) {
+                  navController.popBackStack()
+                }
+              }
               composable("devices") {
                 DevicesView(
                     viewModel = viewModel,
@@ -536,6 +572,10 @@ class MainActivity : ComponentActivity() {
 
   override fun onNewIntent(intent: Intent) {
     super.onNewIntent(intent)
+    // OpenMANET_Route: the HaLow dongle was plugged in while the app was open — show its page.
+    if (HaLow.handleIntent(intent) && this::navController.isInitialized) {
+      navController.navigate("halow") { launchSingleTop = true }
+    }
     if (intent.getBooleanExtra(START_AT_ROOT, false)) {
       if (this::navController.isInitialized) {
         val previousEntry = navController.previousBackStackEntry
@@ -618,6 +658,10 @@ class MainActivity : ComponentActivity() {
     lifecycleScope.launch(Dispatchers.IO) { MDMSettings.update(App.get(), restrictionsManager) }
     // Android only shows Wi-Fi names to apps in the foreground.
     com.tailscale.ipn.mesh.MeshRouter.recheckWifi()
+    // OpenMANET_Route: if the dongle is plugged in but USB permission was lost (the tailnet login
+    // or
+    // VPN prompt can cover the system dialog), ask again now that we're back in front.
+    HaLow.onForeground()
   }
 
   override fun onStop() {

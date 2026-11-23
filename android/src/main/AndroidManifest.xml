@@ -15,9 +15,9 @@
     <!-- OpenRoute: only apps signed with the OpenRoute key may connect, disconnect or pick an
          exit node through IPNReceiver. -->
     <permission
-        android:name="com.openmanet.openroute.permission.CONTROL_VPN"
+        android:name="${applicationId}.permission.CONTROL_VPN"
         android:protectionLevel="signature" />
-    <uses-permission android:name="com.openmanet.openroute.permission.CONTROL_VPN" />
+    <uses-permission android:name="${applicationId}.permission.CONTROL_VPN" />
     <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
     <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
@@ -40,6 +40,12 @@
         android:name="android.hardware.touchscreen"
         android:required="false" />
 
+    <!-- OpenMANET_Route: raw USB host access for the HaLow dongle. Not required, so the app still
+         installs on devices without USB host support. -->
+    <uses-feature
+        android:name="android.hardware.usb.host"
+        android:required="false" />
+
     <application
         android:name=".App"
         android:allowBackup="false"
@@ -51,6 +57,7 @@
         android:requestLegacyExternalStorage="true"
         android:roundIcon="@mipmap/ic_launcher_round"
         android:enableOnBackInvokedCallback="true"
+        android:networkSecurityConfig="@xml/network_security_config"
         android:theme="@style/Theme.App.SplashScreen">
         <activity
             android:name="MainActivity"
@@ -68,6 +75,13 @@
             <intent-filter>
                 <action android:name="android.service.quicksettings.action.QS_TILE_PREFERENCES" />
             </intent-filter>
+            <!-- OpenMANET_Route: launch when the Morse Micro MM810x dongle (325b:8100) is plugged in. -->
+            <intent-filter>
+                <action android:name="android.hardware.usb.action.USB_DEVICE_ATTACHED" />
+            </intent-filter>
+            <meta-data
+                android:name="android.hardware.usb.action.USB_DEVICE_ATTACHED"
+                android:resource="@xml/halow_device_filter" />
             <intent-filter>
                 <action android:name="android.intent.action.VIEW" />
                 <category android:name="android.intent.category.DEFAULT" />
@@ -112,7 +126,7 @@
         <receiver
             android:name="IPNReceiver"
             android:exported="true"
-            android:permission="com.openmanet.openroute.permission.CONTROL_VPN">
+            android:permission="${applicationId}.permission.CONTROL_VPN">
             <intent-filter>
                 <action android:name="com.tailscale.ipn.CONNECT_VPN" />
                 <action android:name="com.tailscale.ipn.DISCONNECT_VPN" />

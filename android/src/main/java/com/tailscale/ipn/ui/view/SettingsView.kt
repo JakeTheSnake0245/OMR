@@ -72,6 +72,14 @@ fun SettingsView(
       }
   ) { innerPadding ->
     Column(modifier = Modifier.padding(innerPadding).verticalScroll(rememberScrollState())) {
+      // OpenMANET_Route: the HaLow USB radio is independent of the tailnet, so it is always
+      // reachable here.
+      Setting.Text(
+          R.string.halow_title,
+          subtitle = stringResource(R.string.halow_settings_subtitle),
+          onClick = settingsNav.onNavigateToHaLow,
+      )
+      Lists.SectionDivider()
       if (isVPNPrepared) {
         UserView(
             profile = user,
@@ -298,5 +306,5 @@ fun SettingsPreview() {
   vm.tailNetLockEnabled.set(true)
   vm.isAdmin.set(true)
   vm.managedByOrganization.set("Tails and Scales Inc.")
-  SettingsView(SettingsNav({}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}), vm)
+  SettingsView(SettingsNav({}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}), vm)
 }

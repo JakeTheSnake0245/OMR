@@ -84,7 +84,16 @@ object MeshRouter {
   enum class LinkMode(val key: String) {
     ETHERNET("ethernet"),
     WIFI("wifi"),
-    HOTSPOT("hotspot");
+    HOTSPOT("hotspot"),
+
+    /**
+     * A LongWave-style USB HaLow dongle driven by the in-app userspace driver
+     * (com.openmanet.halow). Only offered while such a dongle is plugged in; OpenMANET nodes (HD01,
+     * Pi) are reached over Ethernet / Wi-Fi with the modes above. The dongle has no Android
+     * Network, so carrying traffic over it needs the 802.11s mesh stack, which is not built yet —
+     * for now this shows its status.
+     */
+    LONGWAVE("longwave");
 
     companion object {
       fun from(key: String?) = entries.firstOrNull { it.key == key } ?: ETHERNET
@@ -277,6 +286,14 @@ object MeshRouter {
       publish(linkDetail = "mesh routing off")
       return
     }
+    if (mode == LinkMode.LONGWAVE) {
+      val halow = com.openmanet.halow.HaLow.ui.value
+      publish(
+          linkDetail =
+              "LongWave dongle: ${halow.headline.lowercase()} (mesh data path not built yet)"
+      )
+      return
+    }
     when (mode) {
       LinkMode.ETHERNET -> {
         val req =
@@ -341,9 +358,10 @@ object MeshRouter {
           detail = "searching for “$ssid”…"
         } catch (e: Exception) {
           TSLog.w(TAG, "hotspot request rejected: $e")
-          error = "Couldn't request the hotspot — open OpenRoute and try again"
+          error = "Couldn't request the hotspot — open OpenMANET_Route and try again"
         }
       }
+      LinkMode.LONGWAVE -> Unit // handled above
     }
     publish(linkDetail = detail, error = error)
   }
@@ -474,7 +492,7 @@ object MeshRouter {
       adoptMesh(network)
       return
     }
-    publish(linkDetail = "Wi-Fi name hidden — open OpenRoute to check for “$targetSsid”")
+    publish(linkDetail = "Wi-Fi name hidden — open OpenMANET_Route to check for “$targetSsid”")
   }
 
   /**
@@ -537,9 +555,11 @@ object MeshRouter {
           emptyList()
         } else if (prefs.getBoolean(KEY_AUTO_SUBNET, true)) {
           val sub = lp?.let { subnetOf(it) }
-          val inRange = sub?.let { s -> ranges.mapNotNull { intersect(s, it) }.distinct() }.orEmpty()
+          val inRange =
+              sub?.let { s -> ranges.mapNotNull { intersect(s, it) }.distinct() }.orEmpty()
           if (sub != null && inRange.isEmpty()) {
-            refused = "Link subnet $sub is outside the mesh ranges (${ranges.joinToString()}) — not routed"
+            refused =
+                "Link subnet $sub is outside the mesh ranges (${ranges.joinToString()}) — not routed"
             TSLog.w(TAG, refused)
           }
           inRange
@@ -586,7 +606,8 @@ object MeshRouter {
         interfaceName = iface,
         prefixLength = v4?.prefixLength ?: 0,
         rescueActive = rescueActive,
-        error = refused ?: if (mesh != null && v4 == null) "No IPv4 address on the mesh link" else null,
+        error =
+            refused ?: if (mesh != null && v4 == null) "No IPv4 address on the mesh link" else null,
     )
   }
 
@@ -810,7 +831,8 @@ object MeshRouter {
     return a to bits.toInt()
   }
 
-  private fun maskOf(bits: Int) = if (bits == 0) 0L else (0xffffffffL shl (32 - bits)) and 0xffffffffL
+  private fun maskOf(bits: Int) =
+      if (bits == 0) 0L else (0xffffffffL shl (32 - bits)) and 0xffffffffL
 
   // Secrets and the offline tailnet map.
 

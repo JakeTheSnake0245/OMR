@@ -75,7 +75,13 @@ android {
   }
 
   buildTypes {
-    debug { manifestPlaceholders["leanbackRequired"] = isTV() }
+    debug {
+      manifestPlaceholders["leanbackRequired"] = isTV()
+      // OpenMANET_Route: debug builds install alongside the signed release app instead of replacing
+      // it.
+      applicationIdSuffix = ".dev"
+      versionNameSuffix = "-dev"
+    }
 
     release {
       manifestPlaceholders["leanbackRequired"] = isTV()
@@ -135,6 +141,9 @@ dependencies {
 
   // Tailscale dependencies.
   implementation(files("libs/libtailscale.aar"))
+
+  // OpenMANET_Route: userspace HaLow driver (GPL-2.0-or-later; see halow-core/).
+  implementation(project(":halow-core"))
 
   // Integration tests.
   androidTestImplementation(platform(libs.androidx.compose.bom))

@@ -55,7 +55,9 @@ fun OpsDashboard(
     viewModel: MainViewModel,
     onNavigateToDevices: () -> Unit,
     onNavigateToMesh: () -> Unit,
+    onNavigateToHaLow: () -> Unit,
 ) {
+  val halow by com.openmanet.halow.HaLow.ui.collectAsState()
   val netmap by viewModel.netmap.collectAsState()
   val mesh by MeshRouter.status.collectAsState()
   val state by viewModel.ipnState.collectAsState()
@@ -96,6 +98,26 @@ fun OpsDashboard(
             else mesh.linkDetail.replaceFirstChar { it.uppercase() },
         color = meshColor(mesh),
         onClick = onNavigateToMesh,
+    )
+
+    StatusTile(
+        label = stringResource(R.string.dash_halow),
+        value =
+            when (halow.phase) {
+              com.openmanet.halow.HaLow.Phase.RUNNING -> "Running"
+              com.openmanet.halow.HaLow.Phase.BOOTING -> "Booting"
+              com.openmanet.halow.HaLow.Phase.READY -> "Ready"
+              com.openmanet.halow.HaLow.Phase.PROBING -> "Probing"
+              com.openmanet.halow.HaLow.Phase.PERMISSION -> "Permission"
+              com.openmanet.halow.HaLow.Phase.FAILED -> "Fault"
+              com.openmanet.halow.HaLow.Phase.NO_DEVICE -> "No dongle"
+            },
+        detail =
+            halow.boot?.let { "${it.chip} · ABI ${it.commandAbi}" }
+                ?: halow.detail
+                ?: halow.headline,
+        color = haLowColor(halow.phase),
+        onClick = onNavigateToHaLow,
     )
 
     val internetDown = mesh.internet.startsWith("none") || mesh.internet.contains("no internet")

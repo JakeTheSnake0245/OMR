@@ -1,0 +1,743 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+package com.openmanet.halow
+
+import android.app.Application
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
+import android.hardware.usb.UsbDevice
+import android.hardware.usb.UsbManager
+import android.net.Uri
+import android.os.Build
+import androidx.core.app.PendingIntentCompat
+import androidx.core.content.ContextCompat
+import com.openmanet.halow.core.capture.MonitorCapture
+import com.openmanet.halow.core.chip.BcfImage
+import com.openmanet.halow.core.chip.FirmwareImage
+import com.openmanet.halow.core.chip.FirmwareNames
+import com.openmanet.halow.core.chip.FirmwareVariant
+import com.openmanet.halow.core.chip.HostTable
+import com.openmanet.halow.core.chip.MorseHw
+import com.openmanet.halow.core.hostif.IfType
+import com.openmanet.halow.core.hostif.addInterface
+import com.openmanet.halow.core.hostif.removeInterface
+import com.openmanet.halow.core.hostif.setChannel
+import com.openmanet.halow.core.usb.MorseUsbException
+import com.openmanet.halow.core.usb.UsbPermissionPolicy
+import com.openmanet.halow.core.usb.UsbPermissionPolicy.Trigger
+import com.openmanet.halow.core.yaps.SkbChan
+import com.tailscale.ipn.BuildConfig
+import java.io.File
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicLong
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
+
+/**
+ * Process-level owner of the USB HaLow dongle, in the same spirit as MeshRouter: initialised once
+ * from [com.tailscale.ipn.App], independent of any Activity, observed by the UI through [ui] /
+ * [HaLowLog.tail].
+ *
+ * P1 scope: detect → permission → chip ID → firmware+BCF boot → interrupt endpoint + health check.
+ * It deliberately owns no VpnService: Android allows one VPN at a time and OpenMANET_Route's is the
+ * one that will carry the radio's traffic (later phases feed frames into it).
+ */
+object HaLow {
+  enum class Phase {
+    NO_DEVICE,
+    PERMISSION,
+    PROBING,
+    READY,
+    BOOTING,
+    RUNNING,
+    FAILED,
+  }
+
+  data class FileInfo(
+      val name: String,
+      val sizeKiB: Long,
+      val isBcf: Boolean,
+      val selected: Boolean,
+  )
+
+  data class BootInfo(
+      val chip: String,
+      val tries: Int,
+      val bootMs: Long,
+      val commandAbi: String,
+      val flags: String,
+      val bootCode: String,
+      val mac: String,
+      val failsafe: Boolean,
+      val bcf: String,
+      val otpBoard: String,
+      val maxApStations: Int?,
+      /**
+       * The firmware's own version string (GET_VERSION), null if the command channel isn't
+       * answering.
+       */
+      val fwVersion: String? = null,
+      val warnings: List<String>,
+  )
+
+  data class Stats(
+      val upSeconds: Long = 0,
+      val intEvents: Long = 0,
+      val idlePolls: Long = 0,
+      val intErrors: Long = 0,
+      val irqRuns: Long = 0,
+      val irqNonZero: Long = 0,
+      val lastIrq: Int = 0,
+      val healthOk: Int = 0,
+      val healthFail: Int = 0,
+      val halted: Boolean = false,
+  )
+
+  data class UiState(
+      val phase: Phase = Phase.NO_DEVICE,
+      val headline: String = "No HaLow dongle",
+      val detail: String? = null,
+      val usbIds: String? = null,
+      val chip: String? = null,
+      val files: List<FileInfo> = emptyList(),
+      val firmware: String? = null,
+      val bcf: String? = null,
+      val autoBoot: Boolean = true,
+      val country: String = "US",
+      val hexTrace: Boolean = false,
+      val boot: BootInfo? = null,
+      val stats: Stats? = null,
+  )
+
+  enum class Kind {
+    FIRMWARE,
+    BCF,
+  }
+
+  private const val ACTION_PERMISSION = "com.openmanet.halow.USB_PERMISSION"
+  private const val VENDOR_ID = 0x325b
+  private const val PRODUCT_ID = 0x8100
+  private const val HEALTH_INTERVAL_MS = 30_000L // watchdog_interval_secs default, watchdog.c:30
+
+  private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+  private val opLock = Mutex()
+  private val trace = HaLowTrace()
+  private val _ui = MutableStateFlow(UiState())
+
+  /** What the HaLow page renders. */
+  val ui: StateFlow<UiState> = _ui
+
+  private var initialised = false
+  private lateinit var app: Application
+  private lateinit var usb: UsbManager
+  private lateinit var store: FirmwareStore
+
+  @Volatile private var session: DongleSession? = null
+  private var bootedAtMs = 0L
+  private var healthOk = 0
+  private var healthFail = 0
+  @Volatile private var halted = false
+  private var monitors = emptyList<Job>()
+  private val permission = UsbPermissionPolicy()
+
+  private val receiver =
+      object : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) {
+          when (intent.action) {
+            ACTION_PERMISSION -> {
+              val dev = intent.usbDevice() ?: return
+              val granted = intent.getBooleanExtra(UsbManager.EXTRA_PERMISSION_GRANTED, false)
+              HaLowLog.line(
+                  "permission ${if (granted) "GRANTED" else "DENIED"} for ${dev.deviceName}"
+              )
+              if (granted) {
+                permission.onGranted()
+                probe(dev)
+              } else {
+                permission.onDenied()
+                setStatus(
+                    Phase.PERMISSION,
+                    "USB permission not granted",
+                    if (permission.gaveUp) "Tap Probe, or replug the dongle, to be asked again."
+                    else "You'll be asked again when you come back to the app.",
+                )
+              }
+            }
+            UsbManager.ACTION_USB_DEVICE_DETACHED -> {
+              val dev = intent.usbDevice() ?: return
+              HaLowLog.line("DETACHED ${dev.deviceName}")
+              permission.onDeviceGone()
+              if (session?.device?.deviceName == dev.deviceName) {
+                closeSession()
+                setStatus(Phase.NO_DEVICE, "Dongle unplugged", "Plug it back in to reconnect.")
+              }
+            }
+          }
+        }
+      }
+
+  /** Call once from Application.onCreate. */
+  @Synchronized
+  fun init(application: Application) {
+    if (initialised) return
+    initialised = true
+    app = application
+    usb = app.getSystemService(Context.USB_SERVICE) as UsbManager
+    store = FirmwareStore(app)
+    trace.on = false
+    val filter =
+        IntentFilter().apply {
+          addAction(ACTION_PERMISSION)
+          addAction(UsbManager.ACTION_USB_DEVICE_DETACHED)
+        }
+    ContextCompat.registerReceiver(app, receiver, filter, ContextCompat.RECEIVER_NOT_EXPORTED)
+    if (BuildConfig.DEBUG) registerDebugControl()
+    publishConfig()
+    HaLowLog.line(
+        "HaLow: morse_driver mm8108-2.2.3 protocol; SDK ${Build.VERSION.SDK_INT}, ${Build.MODEL}"
+    )
+    HaLowLog.line("HaLow: firmware dir ${store.dir.absolutePath}")
+    // A dongle that was already plugged in when the app started.
+    findDongle()?.let { probe(it, Trigger.STARTUP) }
+  }
+
+  /** From MainActivity.onCreate/onNewIntent. Returns true if the intent was a HaLow USB event. */
+  fun handleIntent(intent: Intent?): Boolean {
+    if (intent?.action != UsbManager.ACTION_USB_DEVICE_ATTACHED) return false
+    val dev = intent.usbDevice() ?: return false
+    if (dev.vendorId != VENDOR_ID || dev.productId != PRODUCT_ID) return false
+    HaLowLog.line("ATTACHED via intent: ${dev.deviceName}")
+    probe(dev, Trigger.ATTACH)
+    return true
+  }
+
+  /**
+   * Call from MainActivity.onResume. If the dongle is plugged in but we still have no permission
+   * (the dialog was lost behind the tailnet login or VPN prompt), ask again; if we have permission
+   * but no session, start one. See [UsbPermissionPolicy].
+   */
+  fun onForeground() {
+    if (!initialised) return
+    val d = findDongle() ?: return
+    if (usb.hasPermission(d)) {
+      if (session == null && _ui.value.phase != Phase.PROBING && _ui.value.phase != Phase.BOOTING)
+          probe(d, Trigger.FOREGROUND)
+    } else {
+      probe(d, Trigger.FOREGROUND)
+    }
+  }
+
+  // --- user actions ------------------------------------------------------------------------
+
+  fun probeNow() {
+    val d = findDongle()
+    if (d == null) {
+      setStatus(
+          Phase.NO_DEVICE,
+          "No HaLow dongle",
+          "Looking for USB 325b:8100 — plug the dongle in.",
+      )
+      return
+    }
+    probe(d, Trigger.USER)
+  }
+
+  fun bootNow() {
+    scope.launch { boot() }
+  }
+
+  fun scanUsb() {
+    val devices = usb.deviceList.values
+    HaLowLog.line("--- scan: ${devices.size} USB device(s) visible to Android ---")
+    if (devices.isEmpty()) HaLowLog.line("(none — check the OTG adapter/cable and host power)")
+    for (d in devices) HaLowLog.lines(UsbDescriptors.report(UsbDescriptors.describe(d)))
+  }
+
+  fun setAutoBoot(on: Boolean) {
+    store.autoBoot = on
+    publishConfig()
+  }
+
+  fun setCountry(cc: String) {
+    store.country = cc
+    publishConfig()
+  }
+
+  fun setHexTrace(on: Boolean) {
+    trace.on = on
+    publishConfig()
+  }
+
+  fun select(kind: Kind, name: String) {
+    if (kind == Kind.FIRMWARE) store.firmwareName = name else store.bcfName = name
+    HaLowLog.line("${kind.name.lowercase()} selected: $name")
+    publishConfig()
+  }
+
+  fun importFile(context: Context, uri: Uri, kind: Kind) {
+    scope.launch {
+      try {
+        val f = withContext(Dispatchers.IO) { store.import(context.contentResolver, uri) }
+        HaLowLog.line("imported ${kind.name.lowercase()}: ${f.name} (${f.length()} bytes)")
+        select(kind, f.name)
+      } catch (e: Exception) {
+        HaLowLog.line("import failed: ${e.message}")
+        _ui.update { it.copy(detail = "Import failed: ${e.message}") }
+      }
+    }
+  }
+
+  fun logSnapshot(): String = HaLowLog.snapshot()
+
+  // --- debug-build remote control (adb)
+  // ---------------------------------------------------------------
+
+  private const val ACTION_DEBUG = "com.openmanet.halow.DEBUG"
+
+  /**
+   * Debug builds only (registered only when BuildConfig.DEBUG): lets a developer drive the radio
+   * over adb without touching the screen, e.g.
+   *
+   *     adb shell am broadcast -a com.openmanet.halow.DEBUG -p <pkg> --es cmd monitor \
+   *         --ei freq_khz 925000 --ei bw 2 --ei secs 30
+   *
+   * Senders must hold android.permission.DUMP, which the adb shell has and ordinary apps do not, so
+   * another app on the phone cannot trigger boots or captures.
+   */
+  private fun registerDebugControl() {
+    val r =
+        object : BroadcastReceiver() {
+          override fun onReceive(context: Context, intent: Intent) {
+            val cmd = intent.getStringExtra("cmd") ?: return
+            HaLowLog.line("debug: $cmd ${intent.extras?.keySet()?.joinToString()}")
+            scope.launch {
+              when (cmd) {
+                "select" -> intent.getStringExtra("fw")?.let { select(Kind.FIRMWARE, it) }
+                "boot" -> {
+                  intent.getStringExtra("fw")?.let { select(Kind.FIRMWARE, it) }
+                  boot()
+                }
+                "monitor" ->
+                    runMonitor(
+                        intent.getIntExtra("freq_khz", 925_000),
+                        intent.getIntExtra("bw", 2),
+                        intent.getIntExtra("secs", 20),
+                    )
+                "status" -> HaLowLog.line("debug: ${_ui.value.phase} ${_ui.value.headline}")
+              }
+            }
+          }
+        }
+    ContextCompat.registerReceiver(
+        app,
+        r,
+        IntentFilter(ACTION_DEBUG),
+        android.Manifest.permission.DUMP,
+        null,
+        ContextCompat.RECEIVER_EXPORTED,
+    )
+  }
+
+  /**
+   * Monitor mode (P2): add a monitor interface, tune to [freqKhz] / [bwMhz], capture whatever the
+   * chip delivers for [secs] seconds into a pcap (radiotap) under files/captures/, and log a
+   * summary.
+   */
+  suspend fun runMonitor(freqKhz: Int, bwMhz: Int, secs: Int) {
+    opLock.withLock {
+      val s = session
+      val cmds = s?.hw?.commands
+      if (s == null || cmds == null) {
+        HaLowLog.line("monitor: no running radio — boot first")
+        return
+      }
+      val mac = s.hw.extendedHostTable?.macAddress ?: byteArrayOf(2, 0, 0, 0, 0, 1)
+      val dir = File(app.filesDir, "captures").also { it.mkdirs() }
+      val file =
+          File(dir, "monitor-${freqKhz}khz-bw$bwMhz-${System.currentTimeMillis() / 1000}.pcap")
+      val cap = MonitorCapture(file.outputStream().buffered(), bwMhz) { HaLowLog.line(it) }
+      val seen = ConcurrentHashMap<String, AtomicLong>()
+      cmds.onDataFrame = { q, h, skb ->
+        seen
+            .computeIfAbsent("queue $q / ${SkbChan.name(h.channel)}") { AtomicLong() }
+            .incrementAndGet()
+        cap.onFrame(q, h, skb)
+      }
+      val events = ConcurrentHashMap<Int, AtomicLong>()
+      cmds.onEvent = { id, _, _ -> events.computeIfAbsent(id) { AtomicLong() }.incrementAndGet() }
+      try {
+        withContext(Dispatchers.IO) {
+          val vif = cmds.addInterface(mac, IfType.MON)
+          HaLowLog.line("monitor: interface added, vif=$vif")
+          val ch = cmds.setChannel(freqKhz * 1000, bwMhz, bwMhz, 0)
+          HaLowLog.line(
+              "monitor: tuned to ${freqKhz / 1000.0} MHz bw=$bwMhz, tx power ${ch.txPowerDbm} dBm; listening ${secs}s…"
+          )
+          kotlinx.coroutines.delay(secs * 1000L)
+          runCatching { cmds.removeInterface(vif) }
+        }
+      } catch (e: Exception) {
+        HaLowLog.line("monitor FAILED: ${e.message}")
+      } finally {
+        cmds.onDataFrame = null
+        cmds.onEvent = null
+        cap.close()
+      }
+      HaLowLog.line("monitor: ${cap.report()}")
+      HaLowLog.line("monitor: raw packet kinds seen: ${seen.mapValues { it.value.get() }}")
+      HaLowLog.line(
+          "monitor: firmware events: ${events.mapValues { it.value.get() }.mapKeys { "0x%04x".format(it.key) }}"
+      )
+      HaLowLog.line("monitor: pcap ${file.absolutePath} (${file.length()} bytes)")
+    }
+  }
+
+  // --- flow --------------------------------------------------------------------------------
+
+  private fun findDongle(): UsbDevice? =
+      usb.deviceList.values.firstOrNull { it.vendorId == VENDOR_ID && it.productId == PRODUCT_ID }
+
+  private fun probe(device: UsbDevice, trigger: Trigger = Trigger.FOREGROUND) {
+    if (!usb.hasPermission(device)) {
+      if (!permission.shouldRequest(System.currentTimeMillis(), trigger)) {
+        if (permission.gaveUp) {
+          setStatus(
+              Phase.PERMISSION,
+              "USB permission not granted",
+              "Tap Probe, or replug the dongle, to be asked again.",
+          )
+        }
+        return
+      }
+      setStatus(Phase.PERMISSION, "Waiting for USB permission", "Allow access to the dongle.")
+      HaLowLog.line("requesting USB permission for ${device.deviceName}")
+      val pi =
+          PendingIntentCompat.getBroadcast(
+              app,
+              0,
+              Intent(ACTION_PERMISSION).setPackage(app.packageName),
+              0,
+              true, // the system fills in EXTRA_DEVICE / EXTRA_PERMISSION_GRANTED
+          )
+      usb.requestPermission(device, pi)
+      return
+    }
+    scope.launch {
+      opLock.withLock {
+        closeSession()
+        setStatus(Phase.PROBING, "Probing dongle…")
+        val result =
+            withContext(Dispatchers.IO) {
+              DongleSession.open(usb, device, trace, MorseHw.Config(country = store.country)) {
+                HaLowLog.line(it)
+              }
+            }
+        when (result) {
+          is DongleSession.OpenResult.Failed -> {
+            result.info?.let { HaLowLog.lines(UsbDescriptors.report(it, result.rawDescriptors)) }
+            HaLowLog.line("OPEN FAILED: ${result.message}")
+            setStatus(Phase.FAILED, "Couldn't open the dongle", result.message)
+          }
+          is DongleSession.OpenResult.Opened -> {
+            session = result.session
+            HaLowLog.lines(UsbDescriptors.report(result.session.info, result.rawDescriptors))
+            val ids = "${result.session.info.vidPid}  ${result.session.info.serial ?: ""}".trim()
+            _ui.update { it.copy(usbIds = ids) }
+            readChipAndMaybeBoot(result.session)
+          }
+        }
+      }
+    }
+  }
+
+  private suspend fun readChipAndMaybeBoot(s: DongleSession) {
+    try {
+      val id = withContext(Dispatchers.IO) { s.readChipId() }
+      HaLowLog.line("chip ID @0x2d20: ${id.describe()}")
+      HaLowLog.line("expected FullMAC fw : ${FirmwareNames.path(id.raw, FirmwareVariant.FULLMAC)}")
+      _ui.update { it.copy(chip = "${id.hwVersion} (0x%04X)".format(id.raw)) }
+      publishConfig()
+      val haveFw = store.firmwareFile() != null
+      setStatus(
+          Phase.READY,
+          "${id.hwVersion} detected",
+          if (haveFw) "Ready to boot." else "Import a firmware image to boot it.",
+      )
+      if (store.autoBoot && haveFw) bootLocked(s)
+    } catch (e: Exception) {
+      HaLowLog.line("chip ID read FAILED: ${e.message}")
+      setStatus(Phase.FAILED, "Chip ID read failed", e.message)
+    }
+  }
+
+  private suspend fun boot() {
+    opLock.withLock {
+      val s = session
+      if (s == null) {
+        setStatus(Phase.NO_DEVICE, "No open dongle", "Plug the dongle in first.")
+        return
+      }
+      bootLocked(s)
+    }
+  }
+
+  /**
+   * morse_firmware_prepare() + the tail of morse_usb_probe(), usb.c:874-930. Caller holds [opLock].
+   */
+  private suspend fun bootLocked(s: DongleSession) {
+    val fwFile = store.firmwareFile()
+    if (fwFile == null) {
+      setStatus(Phase.READY, "No firmware selected", "Import mm8108b2-flm-rl.bin to continue.")
+      return
+    }
+    stopMonitors()
+    s.stopInterrupts()
+    halted = false
+    setStatus(Phase.BOOTING, "Booting…", fwFile.name)
+    val priorTrace = trace.on
+    trace.on = true // capture the whole boot in hex (logcat + tail), switched off again below
+    try {
+      val report = withContext(Dispatchers.IO) { runBoot(s, fwFile) }
+      logBootReport(report)
+      s.hw.onHwStop = {
+        halted = true
+        HaLowLog.line("!!! FIRMWARE HALT notification from chip")
+        setStatus(Phase.FAILED, "Firmware halted", "The chip raised its stop notification.")
+      }
+      withContext(Dispatchers.IO) { s.hw.enableStopNotifications(true) }
+      s.startInterrupts({ HaLowLog.line(it) }) { msg ->
+        HaLowLog.line("INTERRUPT ENDPOINT FATAL: $msg")
+        setStatus(Phase.FAILED, "Interrupt endpoint failed", msg)
+      }
+      HaLowLog.line("interrupt endpoint 0x%02X armed".format(s.endpoints.int.address))
+      // First real host <-> firmware exchange over YAPS: ask the firmware for its version, then a
+      // health check.
+      var fwVersion: String? = null
+      withContext(Dispatchers.IO) {
+        try {
+          s.hw.yaps?.updateStatus()
+          HaLowLog.line("YAPS status: ${s.hw.yaps?.lastStatus()}")
+          fwVersion = s.hw.commands?.getVersion()
+          HaLowLog.line("FIRMWARE VERSION: $fwVersion")
+          s.hw.commands?.healthCheck()
+          HaLowLog.line("HEALTH_CHECK command: OK")
+        } catch (e: Exception) {
+          HaLowLog.line("host<->firmware command FAILED: ${e.message}")
+        }
+      }
+      bootedAtMs = System.currentTimeMillis()
+      healthOk = 0
+      healthFail = 0
+      _ui.update { it.copy(boot = bootInfo(report).copy(fwVersion = fwVersion)) }
+      setStatus(
+          if (report.failsafe) Phase.FAILED else Phase.RUNNING,
+          if (report.failsafe) "Booted in FAILSAFE mode" else "Radio firmware running",
+          "${report.chip.hwVersion} · command ABI ${report.firmwareVersion} · up in ${report.bootMs} ms",
+      )
+      startMonitors(s)
+    } catch (_: MorseUsbException.Detached) {
+      HaLowLog.line("boot aborted: device detached")
+    } catch (e: Exception) {
+      HaLowLog.line("BOOT FAILED: ${e.message}")
+      setStatus(Phase.FAILED, "Boot failed", e.message)
+    } finally {
+      trace.on = if (_ui.value.phase == Phase.RUNNING) false else priorTrace
+      publishConfig()
+    }
+  }
+
+  private fun runBoot(s: DongleSession, fwFile: File): MorseHw.BootReport {
+    val fw = FirmwareImage.parse(fwFile.readBytes())
+    HaLowLog.line(
+        "firmware ${fwFile.name}: ${fw.size} bytes, crc32 0x%08x, entry 0x%08x, "
+            .format(fw.crc32, fw.entry) +
+            "${fw.segments().size} load segments, BCF @0x%08x size %d"
+                .format(fw.bcfAddress, fw.bcfSize)
+    )
+    // morse_bcf_request() with serial=="default": pick the BCF by OTP board type.
+    val boardType = runCatching { s.hw.readBoardType() }.getOrNull()
+    val wanted = MorseHw.bcfNameForBoardType(boardType)
+    HaLowLog.line(
+        "OTP board type: ${boardType?.let { "0x%04x".format(it) } ?: "unreadable"}" +
+            (wanted?.let { " → upstream would load $it" } ?: "")
+    )
+    val bcfFile = store.bcfFor(wanted) ?: store.bcfFile()
+    if (bcfFile == null)
+        HaLowLog.line("WARNING: no BCF available — firmware will start in FAILSAFE mode")
+    else if (wanted != null && bcfFile.name != wanted)
+        HaLowLog.line("WARNING: using ${bcfFile.name}, but the OTP board type suggests $wanted")
+    val bcf = bcfFile?.let { BcfImage.parse(it.readBytes()) }
+    bcfFile?.let {
+      HaLowLog.line("BCF ${it.name}: ${bcf?.size} bytes, crc32 0x%08x".format(bcf?.crc32 ?: 0))
+    }
+    bootBcfName = bcfFile?.name
+    return s.hw.boot(fw, bcf)
+  }
+
+  @Volatile private var bootBcfName: String? = null
+
+  private fun bootInfo(r: MorseHw.BootReport) =
+      BootInfo(
+          chip = "${r.chip.hwVersion} (0x%04X)".format(r.chip.raw),
+          tries = r.tries,
+          bootMs = r.bootMs,
+          commandAbi = r.firmwareVersion.toString(),
+          flags = HostTable.describeFlags(r.firmwareFlags),
+          bootCode =
+              r.bootCode?.let { "$it = ${HostTable.bootCodeToString(it)}" } ?: "not reported",
+          mac = r.extended.macString,
+          failsafe = r.failsafe,
+          bcf =
+              r.bcfBytesWritten?.let { "${bootBcfName ?: "BCF"} ($it bytes)" }
+                  ?: "not loaded: ${r.bcfError}",
+          otpBoard = r.otpBoardType?.let { "0x%04x".format(it) } ?: "unreadable",
+          maxApStations = r.extended.maxApNumSta,
+          warnings = r.warnings,
+      )
+
+  private fun logBootReport(r: MorseHw.BootReport) {
+    HaLowLog.line(
+        "=== BOOT OK in ${r.tries} ${if (r.tries == 1) "try" else "tries"}; ready after ${r.bootMs} ms ==="
+    )
+    HaLowLog.line(
+        "chip ${r.chip.hwVersion}; OTP board=${r.otpBoardType?.let { "0x%04x".format(it) } ?: "?"} country=${r.countryUsed}"
+    )
+    HaLowLog.line(
+        "firmware ${r.segments} segments / ${r.firmwareBytesWritten} bytes; BCF ${r.bcfBytesWritten ?: "NOT loaded (${r.bcfError})"}"
+    )
+    HaLowLog.line(
+        "command ABI ${r.firmwareVersion} (port targets 57.20.0); flags ${HostTable.describeFlags(r.firmwareFlags)}"
+    )
+    HaLowLog.line(
+        "boot code ${r.bootCode?.let { "$it = ${HostTable.bootCodeToString(it)}" } ?: "n/a"}; MAC ${r.extended.macString}"
+    )
+    r.warnings.forEach { HaLowLog.line("WARNING: $it") }
+  }
+
+  // --- monitors ------------------------------------------------------------------------------
+
+  private fun startMonitors(s: DongleSession) {
+    stopMonitors()
+    val ticker = scope.launch {
+      var ticks = 0
+      while (isActive) {
+        delay(1000)
+        ticks++
+        val st = stats(s)
+        _ui.update { it.copy(stats = st) }
+        if (ticks % 60 == 0) HaLowLog.line("stability: ${st.summary()}")
+      }
+    }
+    val health = scope.launch {
+      while (isActive) {
+        delay(HEALTH_INTERVAL_MS)
+        val msg =
+            try {
+              withContext(Dispatchers.IO) { s.hw.healthCheck() }
+            } catch (_: MorseUsbException.Detached) {
+              return@launch
+            }
+        if (msg == null) healthOk++
+        else {
+          healthFail++
+          HaLowLog.line("HEALTH CHECK FAILED: $msg")
+        }
+      }
+    }
+    monitors = listOf(ticker, health)
+  }
+
+  private fun stopMonitors() {
+    monitors.forEach { it.cancel() }
+    monitors = emptyList()
+  }
+
+  private fun stats(s: DongleSession): Stats {
+    val i = s.interrupts?.stats
+    val irq = s.hw.irqStats
+    return Stats(
+        upSeconds = if (bootedAtMs == 0L) 0 else (System.currentTimeMillis() - bootedAtMs) / 1000,
+        intEvents = i?.completions?.get() ?: 0,
+        idlePolls = i?.idlePolls?.get() ?: 0,
+        intErrors = i?.errors?.get() ?: 0,
+        irqRuns = i?.irqRuns?.get() ?: 0,
+        irqNonZero = irq.nonZero,
+        lastIrq = irq.lastStatus,
+        healthOk = healthOk,
+        healthFail = healthFail,
+        halted = halted,
+    )
+  }
+
+  private fun Stats.summary() =
+      "up %02d:%02d:%02d | int evt=%d idle=%d err=%d | irq runs=%d nz=%d last=0x%x | health ok=%d fail=%d%s"
+          .format(
+              upSeconds / 3600,
+              upSeconds / 60 % 60,
+              upSeconds % 60,
+              intEvents,
+              idlePolls,
+              intErrors,
+              irqRuns,
+              irqNonZero,
+              lastIrq,
+              healthOk,
+              healthFail,
+              if (halted) " | HALTED" else "",
+          )
+
+  private fun closeSession() {
+    stopMonitors()
+    session?.close()
+    session = null
+    bootedAtMs = 0
+    _ui.update { it.copy(chip = null, boot = null, stats = null, usbIds = null) }
+  }
+
+  // --- state helpers ----------------------------------------------------------------------------
+
+  private fun setStatus(phase: Phase, headline: String, detail: String? = null) {
+    _ui.update { it.copy(phase = phase, headline = headline, detail = detail) }
+  }
+
+  private fun publishConfig() {
+    val fw = store.firmwareFile()
+    val bcf = store.bcfFile()
+    _ui.update {
+      it.copy(
+          files =
+              store.files().map { f ->
+                FileInfo(
+                    f.name,
+                    f.length() / 1024,
+                    f.name.startsWith("bcf"),
+                    f.name == fw?.name || f.name == bcf?.name,
+                )
+              },
+          firmware = fw?.name,
+          bcf = bcf?.name,
+          autoBoot = store.autoBoot,
+          country = store.country,
+          hexTrace = trace.on,
+      )
+    }
+  }
+
+  private fun Intent.usbDevice(): UsbDevice? =
+      if (Build.VERSION.SDK_INT >= 33)
+          getParcelableExtra(UsbManager.EXTRA_DEVICE, UsbDevice::class.java)
+      else @Suppress("DEPRECATION") getParcelableExtra(UsbManager.EXTRA_DEVICE)
+}

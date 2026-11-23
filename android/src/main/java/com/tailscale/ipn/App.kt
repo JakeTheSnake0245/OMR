@@ -188,6 +188,7 @@ class App : UninitializedApp(), libtailscale.AppContext, ViewModelStoreOwner {
     connectivityManager = this.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
     NetworkChangeCallback.monitorDnsChanges(connectivityManager, dns)
     MeshRouter.init(this)
+    com.openmanet.halow.HaLow.init(this) // OpenMANET_Route: USB HaLow dongle
     initViewModels()
     applicationScope.launch {
       val restrictionsManager =

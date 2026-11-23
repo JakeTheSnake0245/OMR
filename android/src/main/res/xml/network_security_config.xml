@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- SPDX-License-Identifier: GPL-2.0-or-later -->
+<!--
+  Cleartext HTTP stays blocked everywhere (the Android default for this targetSdk), except to the
+  loopback interface. The "Node web GUI" page shows an OpenMANET node's web interface through a
+  loopback-only proxy (halow-core LocalProxy) that carries the traffic over the mesh link.
+-->
+<network-security-config>
+    <domain-config cleartextTrafficPermitted="true">
+        <domain includeSubdomains="false">127.0.0.1</domain>
+    </domain-config>
+</network-security-config>

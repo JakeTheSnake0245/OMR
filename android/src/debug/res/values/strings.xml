@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Debug builds install next to the real app (applicationIdSuffix .dev); tell them apart on the launcher. -->
+    <string name="app_name" translatable="false">OpenMANET_Route Dev</string>
+    <string name="tile_name" translatable="false">OpenMANET_Route Dev</string>
+</resources>

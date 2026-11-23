@@ -30,6 +30,11 @@ class DeepLinkNavigator(private val navController: NavHostController) {
         showSettings()
         true
       }
+      // OpenMANET_Route: tailscale://navigate/halow
+      "halow" -> {
+        navController.navigate("halow") { launchSingleTop = true }
+        true
+      }
       else -> false
     }
   }
