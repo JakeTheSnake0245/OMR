@@ -424,8 +424,8 @@
     <string name="mesh_link_ethernet_help">USB-C ethernet adapter to the radio. Routing starts when the cable is plugged in.</string>
     <string name="mesh_link_wifi_help">A Wi-Fi network you joined in Android settings (use this for static-IP radios). Accepting Android\'s “no internet” prompt is fine.</string>
     <string name="mesh_link_longwave">LongWave</string>
-    <string name="mesh_link_longwave_help">A LongWave USB HaLow dongle is plugged in. Set up and boot it on the HaLow radio page.</string>
-    <string name="mesh_longwave_note">The dongle boots and reports its status here. Carrying mesh traffic over it needs the 802.11s mesh stack, which isn\'t built yet, so use Ethernet or Wi-Fi to your OpenMANET node (HD01 or Pi) to carry traffic for now.</string>
+    <string name="mesh_link_longwave_help">A LongWave USB HaLow dongle is plugged in. Set up and boot it on the HaLow radio page, then join the mesh there.</string>
+    <string name="mesh_longwave_note">Once the dongle has joined the mesh and has an address, apps on this phone reach the mesh through the VPN like any other link. TAK\'s multicast can\'t travel through an Android VPN, so TAK traffic is relayed over loopback instead: mesh TAK traffic arrives at ATAK\'s UDP input on 127.0.0.1 port 4242, and to send onto the mesh, add a UDP output in ATAK\'s network settings (Manage Outputs) to 127.0.0.1 port 4243.</string>
     <string name="mesh_link_hotspot_help">OpenMANET_Route joins the radio\'s DHCP hotspot itself, as a local-only network that never takes over your internet.</string>
     <string name="mesh_wifi_ssid">Mesh Wi-Fi network name (SSID)</string>
     <string name="mesh_use_current_wifi">Use current Wi-Fi</string>
