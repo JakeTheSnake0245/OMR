@@ -206,10 +206,7 @@ var (
 
 // StatsJSON returns packet counters for the app's status display.
 func StatsJSON() string {
-	errText := ""
-	if p := lastDialErr.Load(); p != nil {
-		errText = *p
-	}
+	errText := lastErrText(&lastDialErr)
 	b, _ := json.Marshal(map[string]any{
 		"toMesh":      packetsToMesh.Load(),
 		"fromMesh":    packetsFromStack.Load(),
@@ -218,8 +215,20 @@ func StatsJSON() string {
 		"lastDialErr": errText,
 		"pipeTx":      pipeTx.Load(),
 		"pipeRx":      pipeRx.Load(),
+		"inTcp":       inboundTCP.Load(),
+		"inUdp":       inboundUDP.Load(),
+		"inErrors":    inboundErr.Load(),
+		"lastInErr":   lastErrText(&lastInErr),
+		"peers":       peerCount(),
 	})
 	return string(b)
+}
+
+func lastErrText(p *atomic.Pointer[string]) string {
+	if s := p.Load(); s != nil {
+		return *s
+	}
+	return ""
 }
 
 // netKind identifies which Android network a forwarding socket is bound to.

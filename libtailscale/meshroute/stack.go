@@ -156,6 +156,9 @@ func (m *meshStack) acceptTCP(r *tcp.ForwarderRequest) {
 	// Dial first, so a failed dial looks like a refused connection to the
 	// app instead of a connection that opens and immediately closes.
 	remote, err := dialBound(m.ctx, kind, "tcp4", dst)
+	if kind == netMesh {
+		noteMeshDial(dst.Addr(), err) // a tailnet peer reached over the mesh that cannot be is left to the tailnet
+	}
 	if err != nil {
 		noteDialError(kind, err)
 		r.Complete(true)
@@ -285,6 +288,9 @@ func dialBound(ctx context.Context, kind netKind, network string, dst netip.Addr
 		dst = testHookMeshDial(dst)
 	}
 	if kind == netMesh || kind == netUplink {
+		if kind == netMesh {
+			dst = toMeshDst(dst) // a tailnet peer heard on the mesh is dialled at its mesh address
+		}
 		// A mesh link the app drives itself has no Android network to bind to; the
 		// uplink is the mesh gateway, which is only reachable through the pipe.
 		if p := activePipe(); p != nil {

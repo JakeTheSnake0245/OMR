@@ -112,6 +112,8 @@ type pipeStack struct {
 	addr   netip.Addr // the address currently on the NIC
 	pings  map[pingKey]chan struct{}
 	pingID uint16
+
+	pub publisher // listeners that give peers a way in to the apps on this phone (publish.go)
 }
 
 func newPipeStack(out Pipe) (*pipeStack, error) {
@@ -140,10 +142,12 @@ func newPipeStack(out Pipe) (*pipeStack, error) {
 	}
 	go p.outboundLoop()
 	go p.inboundLoop()
+	p.startPublishing()
 	return p, nil
 }
 
 func (p *pipeStack) close() {
+	p.stopPublishing(true)
 	p.cancel()
 	p.linkEP.Close()
 	p.ipstack.Close()
@@ -187,6 +191,11 @@ func (p *pipeStack) inboundLoop() {
 // the stack.
 func (p *pipeStack) deliver(pkt []byte) {
 	if len(pkt) >= header.IPv4MinimumSize && pkt[0]>>4 == 4 && header.IsV4MulticastAddress(tcpip.AddrFrom4([4]byte(pkt[16:20]))) {
+		// What a peer announces to a group carries the endpoint apps should use to reach it,
+		// and the packet says where it came from: keep the pairing (peers.go).
+		if ihl := int(pkt[0]&0x0f) * 4; ihl >= header.IPv4MinimumSize && len(pkt) > ihl+header.UDPMinimumSize && pkt[9] == byte(header.UDPProtocolNumber) {
+			noteAdvertised(netip.AddrFrom4([4]byte(pkt[12:16])), pkt[ihl+header.UDPMinimumSize:])
+		}
 		// A group the apps asked for (TAK's situational awareness, say): there is no
 		// flow of ours to terminate it, so it goes straight to the device, where the
 		// apps that joined the group on the VPN interface hear it.
@@ -430,9 +439,16 @@ func (p *pipeStack) ping(pkt []byte, ihl int) []byte {
 	seq := uint16(icmpReq[6])<<8 | uint16(icmpReq[7])
 	payload := icmpReq[8:]
 
+	// A tailnet peer heard on the mesh is pinged at its mesh address; the app is answered as
+	// from the address it pinged.
+	wire := dst
+	if m, ok := meshAddrFor(netip.AddrFrom4(dst)); ok {
+		wire = m.As4()
+	}
+
 	id := p.nextPingID()
-	done := p.startPing(pingKey{dst: dst, id: id, seq: seq})
-	req := buildEcho(header.ICMPv4Echo, local.As4(), dst, id, seq, payload)
+	done := p.startPing(pingKey{dst: wire, id: id, seq: seq})
+	req := buildEcho(header.ICMPv4Echo, local.As4(), wire, id, seq, payload)
 	pipeTx.Add(1)
 	p.out.WriteMeshPacket(req)
 
@@ -443,7 +459,7 @@ func (p *pipeStack) ping(pkt []byte, ihl int) []byte {
 		return buildEchoReply(dst, origSrc, origID, seq, payload)
 	case <-timer.C:
 		p.mu.Lock()
-		delete(p.pings, pingKey{dst: dst, id: id, seq: seq})
+		delete(p.pings, pingKey{dst: wire, id: id, seq: seq})
 		p.mu.Unlock()
 		return nil
 	case <-p.ctx.Done():

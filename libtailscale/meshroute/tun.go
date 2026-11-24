@@ -20,9 +20,13 @@ func classifyDivert(dst netip.Addr) (netKind, bool) {
 	if !s.Active() || !dst.Is4() {
 		return 0, false
 	}
-	// Tailnet addresses (including MagicDNS at 100.100.100.100) always go
-	// through WireGuard, whatever the mesh link claims.
+	// Tailnet addresses (including MagicDNS at 100.100.100.100) go through
+	// WireGuard, whatever the mesh link claims, except a peer that was heard on
+	// the mesh a moment ago: that one is reached over the mesh (see peers.go).
 	if tsaddr.CGNATRange().Contains(dst) {
+		if _, ok := meshAddrFor(dst); ok {
+			return netMesh, true
+		}
 		return 0, false
 	}
 	if s.Contains(dst) {
