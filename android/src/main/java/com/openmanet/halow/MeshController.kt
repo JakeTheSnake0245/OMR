@@ -13,6 +13,7 @@ import com.openmanet.halow.core.mesh.WpasBridgeServer
 import com.openmanet.halow.core.net.Cot
 import com.openmanet.halow.core.net.HostStack
 import com.openmanet.halow.core.net.Inet
+import com.openmanet.halow.core.net.LeaseRefresh
 import com.openmanet.halow.core.net.TakGateway
 import com.openmanet.halow.core.profile.Addressing
 import com.openmanet.halow.core.profile.MeshProfile
@@ -116,6 +117,13 @@ object MeshController {
      */
     val egress = Channel<ByteArray>(512, BufferOverflow.DROP_OLDEST)
     var addressingStarted = false
+
+    /** Where this profile's last DHCP lease is kept, and whether the kept one has been tried yet this run. */
+    var leaseFile: File? = null
+    var restoreTried = false
+
+    /** Asks for the address again through the gateway if it turns up after the lease was taken (see LeaseRefresh). */
+    var refresh = LeaseRefresh()
     val saSeen = HashSet<String>()
     @Volatile var gateway: TakGateway? = null
 
@@ -211,6 +219,17 @@ object MeshController {
     host.listen(Cot.CHAT_PORT) { r.gateway?.fromMesh(it.payload) }
     (profile.addressing as? Addressing.Static)?.let {
       host.configureStatic(Inet.ip(it.address), it.prefixLength, it.gateway?.let(Inet::ip) ?: 0)
+    }
+    // Keep each lease the server grants, so that after a power cut, a battery change or a restart the phone comes back
+    // with the address it had (the way the OpenMANET radios do) instead of asking from scratch and getting another.
+    if (profile.addressing is Addressing.Dhcp) {
+      val leaseFile = File(dir, "lease-${profile.id}.txt")
+      r.leaseFile = leaseFile
+      host.onLease = { l ->
+        // viaGateway: this run's DHCP traffic went to the gateway (BatmanNode), so the lease is the gateway's
+        val viaGateway = (node.counters["dhcp.gw.tx"]?.get() ?: 0L) > 0
+        LeaseStore.save(leaseFile, l.copy(network = profile.id, viaGateway = viaGateway))
+      }
     }
     vif.dataSink = { frame, _ -> r.frames.trySend(frame) }
     try {
@@ -417,6 +436,20 @@ object MeshController {
       }
       if (r.vif.isRunning) {
         r.node.tick()
+        // The address kept from the last run is taken up at once, before anyone has been heard (the radio is up, so
+        // the confirmation request can go out); the server is asked to confirm it in the background.
+        if (!r.restoreTried) {
+          r.restoreTried = true
+          val file = r.leaseFile
+          val saved = file?.let { LeaseStore.load(it, r.profile.id) }
+          if (saved != null && r.host.restoreLease(saved)) {
+            r.addressingStarted = true
+            r.refresh = LeaseRefresh(restoredViaGateway = saved.viaGateway)
+            HaLowLog.line(
+                "mesh: using the address kept from the last run (${Inet.ipString(saved.ip)}), confirming it with the server"
+            )
+          }
+        }
         // ask for an address once there is somebody on the mesh to answer
         if (
             !r.addressingStarted &&
@@ -427,6 +460,21 @@ object MeshController {
           r.host.startDhcp()
         }
         r.host.tick()
+        // A lease taken before the gateway had announced itself may be from a node with no uplink: once the gateway
+        // is known, ask again through it (the old address stays in use until the answer comes).
+        val viaGateway = (r.node.counters["dhcp.gw.tx"]?.get() ?: 0L) > 0
+        if (
+            r.refresh.shouldRediscover(
+                bound = r.host.dhcpState == HostStack.DhcpState.BOUND,
+                gatewayKnown = r.node.gatewayMac() != null,
+                viaGateway = viaGateway,
+            )
+        ) {
+          HaLowLog.line(
+              "mesh: a gateway announced itself after the address was taken; asking for an address through it"
+          )
+          r.host.rediscover()
+        }
       }
     }
     r.frames.close()

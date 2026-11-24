@@ -52,6 +52,13 @@ class HostStack(
     @Volatile var onConfigured: ((String) -> Unit)? = null
 
     /**
+     * Called each time the DHCP server grants or renews a lease (an ACK), with the lease as it stands from now; the
+     * app keeps it so the next start can take the same address up at once (see [restoreLease]). Called inside the
+     * stack's lock, so write it down and return.
+     */
+    @Volatile var onLease: ((Lease) -> Unit)? = null
+
+    /**
      * Where IPv4 packets addressed to this host go when the stack does not deal with them itself: everything except
      * ICMP echo requests, replies to its own pings, DHCP, IGMP and UDP for a [listen]ed port. Whole packets, header
      * included. This is how the phone's own network stack gets TCP and UDP from the mesh. Called inside the stack's
@@ -100,6 +107,38 @@ class HostStack(
     fun startDhcp() {
         if (dhcpState != DhcpState.OFF && dhcpState != DhcpState.BOUND) return
         unconfigure()
+        beginDiscovery()
+    }
+
+    /**
+     * Takes up the address of a lease kept from an earlier run at once (RFC 2131 INIT-REBOOT), so the phone comes back
+     * with the address it had, and asks the server in the background to confirm it: an ACK keeps it, a NAK discards
+     * it and starts a discovery, and no answer keeps it until the lease runs out. False if the lease has run out or
+     * the host already has an address.
+     */
+    @Synchronized
+    fun restoreLease(l: Lease): Boolean {
+        val now = nowMs()
+        if (dhcpState != DhcpState.OFF || ip != 0 || l.remainingMs(now) <= 0) return false
+        leaseEndMs = l.acquiredAtMs + l.seconds * 1000
+        renewAtMs = leaseEndMs
+        serverId = l.server
+        apply(l.ip, l.prefix, l.router, l.dns, "restored, ${l.remainingMs(now) / 60_000} min of the lease left")
+        dhcpState = DhcpState.RENEWING // the confirmation is a renewal request; see tick and onDhcp
+        xid = random.nextInt()
+        dhcpInterval = DHCP_RETRY_START_MS
+        sendRequest(renewing = true)
+        return true
+    }
+
+    /**
+     * Asks for a lease again while the current address stays in use, so nothing drops while the answer is awaited
+     * (unlike [startDhcp], which gives the address up first). A new address, if the server hands out another, is
+     * applied when its ACK arrives.
+     */
+    @Synchronized
+    fun rediscover() {
+        if (dhcpState != DhcpState.BOUND) return
         beginDiscovery()
     }
 
@@ -520,6 +559,7 @@ class HostStack(
                 val prefix = if (mask != 0) Inet.prefixOf(mask) else 24
                 if (yiaddr != ip) apply(yiaddr, prefix, router, dnsServer, "DHCP, lease ${seconds}s")
                 else { gateway = router; dns = dnsServer }
+                onLease?.invoke(Lease(yiaddr, prefix, router, dnsServer, server, seconds, now))
             }
             type == 6 -> { // NAK
                 log("host: DHCP refused the address")
