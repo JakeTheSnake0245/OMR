@@ -601,8 +601,23 @@
     <string name="halow_profile_advanced">Advanced</string>
     <string name="halow_radio_beacon">Beacon interval (TU)</string>
     <string name="halow_radio_rssi">Mesh RSSI threshold (dBm, 0 = off)</string>
-    <string name="halow_profile_tx">TX power (dBm, blank = default)</string>
-    <string name="halow_profile_tx_help">How hard the radio transmits. More power reaches further and uses more battery; the country\'s limit still applies.</string>
+    <string name="halow_profile_tx">Radio power</string>
+    <string name="halow_tx_button">Radio power: %1$s</string>
+    <string name="halow_tx_item">%1$s · %2$d dBm · %3$d mW</string>
+    <string name="halow_tx_tier_max">Maximum</string>
+    <string name="halow_tx_tier_strong">Strong</string>
+    <string name="halow_tx_tier_balanced">Balanced</string>
+    <string name="halow_tx_tier_efficient">Efficient</string>
+    <string name="halow_tx_tier_short">Short range</string>
+    <string name="halow_tx_tier_lowest">Lowest</string>
+    <string name="halow_tx_hint_max">Longest range. Needs a solid USB supply.</string>
+    <string name="halow_tx_hint_strong">Long range, still heavy on the USB supply.</string>
+    <string name="halow_tx_hint_balanced">A good everyday level, easier on a weak USB supply.</string>
+    <string name="halow_tx_hint_efficient">Steadier on a shared or weak USB supply.</string>
+    <string name="halow_tx_hint_short">For a small site or the bench.</string>
+    <string name="halow_tx_hint_lowest">For testing only.</string>
+    <string name="halow_tx_above">Set to %1$d dBm, above what this radio does here; it transmits at %2$d dBm. Pick a level from the list.</string>
+    <string name="halow_profile_tx_help">This radio\'s limit here is %1$d dBm (%2$d mW). A dongle at its maximum is the weaker side of a link with an HD01, which reaches 27 dBm. Higher power draws more from the USB port: if the dongle keeps dropping off USB, choose a lower level.</string>
     <string name="halow_profile_max_links">Max peer links</string>
     <string name="halow_profile_mbca">Beacon collision avoidance (MBCA)</string>
     <string name="halow_profile_dyn_peering">Dynamic peering</string>

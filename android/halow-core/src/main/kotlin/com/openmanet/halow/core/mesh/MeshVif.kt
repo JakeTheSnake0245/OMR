@@ -119,6 +119,12 @@ class MeshVif(
     /** Where decrypted mesh data frames from peers go (batman-adv, once it is running), with the RSSI in dBm. */
     @Volatile var dataSink: ((MeshData.Frame, Int) -> Unit)? = null
 
+    /**
+     * Called with the transmit power the firmware applied when the channel was set, which is the most it allows for this
+     * country, channel and bandwidth, before any override of ours. The app keeps it so its power list can stop there.
+     */
+    @Volatile var onChannelPower: ((Double) -> Unit)? = null
+
     /** Keys wpa_supplicant installed: per-peer pairwise and group keys, our own group key. */
     val keys = MeshKeys()
 
@@ -249,6 +255,7 @@ class MeshVif(
         hw.beaconIrqEnable(id, true) // morse_beacon_init at add_interface
         val set = cmds.setChannel(channel.freqKhz * 1000, channel.opBwMhz, channel.primBwMhz, channel.prim1MhzIdx)
         log("mesh: vif $id on $channel, tx power ${set.txPowerDbm} dBm")
+        runCatching { onChannelPower?.invoke(set.txPowerDbm) }
         p.txPowerDbm?.let { dbm ->
             val applied = cmds.setTxPower(dbm) // morse_mac_set_txpower
             log("mesh: tx power set to $applied dBm (profile asked for $dbm)")

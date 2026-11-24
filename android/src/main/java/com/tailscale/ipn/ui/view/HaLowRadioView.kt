@@ -43,12 +43,14 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import com.openmanet.halow.HaLowProfiles
 import com.openmanet.halow.MeshController
+import com.openmanet.halow.TxPowerStore
 import com.openmanet.halow.core.profile.Addressing
 import com.openmanet.halow.core.profile.BatmanAlgorithm
 import com.openmanet.halow.core.profile.DynamicPeering
 import com.openmanet.halow.core.profile.ImportException
 import com.openmanet.halow.core.profile.MeshProfile
 import com.openmanet.halow.core.profile.ProfileJson
+import com.openmanet.halow.core.profile.TxPower
 import com.openmanet.halow.core.s1g.S1gPlan
 import com.tailscale.ipn.R
 import com.tailscale.ipn.ui.util.Lists
@@ -370,6 +372,7 @@ private fun ProfileEditor(initial: MeshProfile, isNew: Boolean, onDone: (MeshPro
   var gateway by remember { mutableStateOf(staticInit?.gateway ?: "") }
   var channelMenu by remember { mutableStateOf(false) }
   var countryMenu by remember { mutableStateOf(false) }
+  var txMenu by remember { mutableStateOf(false) }
   var showErrors by remember { mutableStateOf(false) }
   var showAdvanced by remember { mutableStateOf(false) }
 
@@ -522,13 +525,56 @@ private fun ProfileEditor(initial: MeshProfile, isNew: Boolean, onDone: (MeshPro
           }
         }
         // Transmit power is one of the four things the radio is set by (channel, bandwidth, power,
-        // network), so it is here with them rather than under "Advanced".
-        FieldRow {
-          NumberField(stringResource(R.string.halow_profile_tx), tx, Modifier.weight(1f)) {
-            tx = it
+        // network), so it is here with them rather than under "Advanced". A list, not a number to type:
+        // the dongle cannot transmit more than its limit, and a high level on a weak USB supply drops
+        // it off the bus (see TxPower).
+        val txLimit =
+            TxPower.limitDbm(country, bw, remember(country, bw) { TxPowerStore.learned(country, bw) })
+        val txSetting = tx.trim().toIntOrNull()
+        val txLevel = TxPower.levelOf(txSetting, txLimit)
+        Box(modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp)) {
+          OutlinedButton(onClick = { txMenu = true }) {
+            Text(
+                stringResource(
+                    R.string.halow_tx_button,
+                    "${txTierName(txLevel.tier)} · ${txLevel.dbm} dBm",
+                )
+            )
+          }
+          DropdownMenu(expanded = txMenu, onDismissRequest = { txMenu = false }) {
+            (listOf(TxPower.maximum(txLimit)) + TxPower.levels(txLimit)).forEach { lv ->
+              DropdownMenuItem(
+                  text = {
+                    Column {
+                      Text(
+                          stringResource(
+                              R.string.halow_tx_item,
+                              txTierName(lv.tier),
+                              lv.dbm,
+                              lv.milliwatts,
+                          )
+                      )
+                      Text(
+                          txTierHint(lv.tier),
+                          style = MaterialTheme.typography.bodySmall,
+                          color = MaterialTheme.colorScheme.secondary,
+                      )
+                    }
+                  },
+                  onClick = {
+                    tx = if (lv.tier == TxPower.Tier.MAX) "" else lv.dbm.toString()
+                    txMenu = false
+                  },
+              )
+            }
           }
         }
-        SubtleText(stringResource(R.string.halow_profile_tx_help))
+        if (TxPower.isAboveLimit(txSetting, txLimit)) {
+          SubtleText(stringResource(R.string.halow_tx_above, txSetting ?: 0, txLimit))
+        }
+        SubtleText(
+            stringResource(R.string.halow_profile_tx_help, txLimit, TxPower.mw(txLimit))
+        )
         Lists.MutedHeader(stringResource(R.string.halow_profile_primary_width))
         ChipRow {
           listOf(1, 2)
@@ -730,6 +776,32 @@ private fun nearestChannel(
     kotlin.math.abs(khz - oldKhz)
   } ?: oldChannel
 }
+
+@Composable
+private fun txTierName(t: TxPower.Tier): String =
+    stringResource(
+        when (t) {
+          TxPower.Tier.MAX -> R.string.halow_tx_tier_max
+          TxPower.Tier.STRONG -> R.string.halow_tx_tier_strong
+          TxPower.Tier.BALANCED -> R.string.halow_tx_tier_balanced
+          TxPower.Tier.EFFICIENT -> R.string.halow_tx_tier_efficient
+          TxPower.Tier.SHORT -> R.string.halow_tx_tier_short
+          TxPower.Tier.LOWEST -> R.string.halow_tx_tier_lowest
+        }
+    )
+
+@Composable
+private fun txTierHint(t: TxPower.Tier): String =
+    stringResource(
+        when (t) {
+          TxPower.Tier.MAX -> R.string.halow_tx_hint_max
+          TxPower.Tier.STRONG -> R.string.halow_tx_hint_strong
+          TxPower.Tier.BALANCED -> R.string.halow_tx_hint_balanced
+          TxPower.Tier.EFFICIENT -> R.string.halow_tx_hint_efficient
+          TxPower.Tier.SHORT -> R.string.halow_tx_hint_short
+          TxPower.Tier.LOWEST -> R.string.halow_tx_hint_lowest
+        }
+    )
 
 @Composable
 private fun ChipRow(content: @Composable androidx.compose.foundation.layout.RowScope.() -> Unit) {

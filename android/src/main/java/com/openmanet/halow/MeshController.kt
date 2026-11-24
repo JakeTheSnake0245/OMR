@@ -193,6 +193,8 @@ object MeshController {
     val conf = File(dir, "wpa_supplicant.conf")
     val socketName = "halow-wpas-" + randomHex(8)
     val vif = MeshVif(hw, resolved, log = HaLowLog::line, trace = BuildConfig.DEBUG)
+    // what the firmware allows for this country and bandwidth, for the power list in the profile editor
+    vif.onChannelPower = { dbm -> TxPowerStore.learn(profile.country, profile.opBwMhz, dbm) }
     val socket =
         try {
           LocalServerSocket(socketName)
