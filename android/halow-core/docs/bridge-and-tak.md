@@ -84,6 +84,65 @@ a local endpoint). The pipe has to provide the same two things:
 Peers learn each other's mesh endpoint from the control server like any other endpoint, so the **first time** both
 devices need to be online together; after that the cached netmap carries it and the mesh alone is enough.
 
+## Chat between phones on the mesh (found and fixed 2026-11-23/24)
+
+Symptom: positions and markers crossed the radio between two phones, chat did not. The cause was two gaps, found
+with a Mac on the mesh and each phone's own shell, not by guessing:
+
+1. **Nothing answered on a phone's mesh address.** A positions message is multicast, which the pipe hands to the
+   device. A chat is a TCP connection to the peer's advertised endpoint (ATAK listens on 4242), and the forwarder only
+   carries flows that *start* on the device; the pipe's host stack held magicsock's port and nothing else. Pings were
+   answered (HostStack), a TCP connect to 4242 got nothing. *Fix* (`libtailscale/meshroute/publish.go`): the pipe stack
+   listens on the ports ATAK itself listens on (read from `/proc/net` on both phones: TCP 4242, 8087, 8443; UDP 4242,
+   4243, 8087) and relays each connection or datagram to the same port on the loopback, where ATAK listens on every
+   address. The loopback is never routed into the VPN, so the relay needs no TUN address and no socket binding.
+2. **ATAK advertises an address that does not exist on the mesh.** Its contact endpoint is the address of the interface
+   it is bound to, and a VPN phone's only interface is the tailnet's: `100.64.0.25:4242:tcp`. That address is not even
+   routed into the VPN on the other phone (Tailscale routes only the peers its policy shows that node, and the phones'
+   identities do not see each other), so the chat left over Wi-Fi or nowhere. A table that pairs a tailnet address with
+   the mesh address it was heard from (`peers.go`) cannot help when there is no route to begin with. *Fix*
+   (`cotrewrite.go`): a position report leaving over the mesh names the phone's mesh address instead of the address the
+   app sent it from (`sendMulticast`), in ATAK's XML and in its protobuf form (TakMessage > CotEvent > Detail >
+   xmlDetail and Contact; lengths are re-encoded, nothing else changes). Real packets from both phones showed two
+   shapes: the older ATAK has the endpoint only inside xmlDetail, the newer one in Contact.endpoint and in Contact
+   field 3 (`ip:4243:quic`). On the wire after the change: `10.41.0.151:4242:tcp`, `10.41.0.151:4243:quic` and
+   `10.41.0.162:4242:tcp`.
+
+Verified end to end: from the S22's shell over the radio to the S21's ATAK port, and ATAK on the S21 posted its chat
+notification for the message. Not verified: ATAK to ATAK by hand (the user's test).
+
+`peers.go` still exists: if a tailnet peer that *is* routed is also heard on the mesh, flows to it are carried over the
+mesh and given back to the tailnet for 45 s if the mesh dial fails. With the rewrite above nothing advertises a tailnet
+address on the mesh any more, so in practice the table stays empty; it matters only for devices that still do.
+
+## The mesh gateway: take the lease from the node that has the uplink
+
+The HT-HD01 mesh has more than one DHCP server: the base (batman `gw_mode server`, the only node with the internet,
+pool .132-.147) and another node whose own dnsmasq hands out leases with itself as router and DNS (the Mac's HD01,
+`10.41.254.113`, which cannot reach the internet or the TAK server at all). A phone that broadcast its DHCP request took
+whichever answered first, so its "mesh gateway" was sometimes a dead end: S21 leased `via 10.41.254.113`. With only the
+radio that is a dead uplink and a lost TAK server session.
+
+`BatmanNode` is now a gateway *client* the way batman-adv is: it reads the gateway announcement in OGMs
+(`BATADV_TVLV_GW`, down/up bandwidth in units of 100 kbit/s) and sends DHCP requests (UDP to port 67, BOOTREQUEST) as a
+batman unicast to the best gateway server (most bandwidth, then best path) instead of broadcasting them. After start
+with no gateway heard yet, the first request is held 2.5 s (the host stack retries after 3 s) so a broadcast does not
+beat the gateway's first announcement; with no gateway at all, or a stale one (30 s), it broadcasts as before. Seen on
+both phones: `batman: ec:b5:0a:ff:8c:22 is a gateway (10.0/2.0 Mbit)`, then `address 10.41.0.135/16 via 10.41.0.1`.
+
+The Mesh uplink setting (Advanced settings) decides when that gateway carries the phone's traffic: off, only when there
+is no other network (default), or always. Tested with Always while Wi-Fi was up: the VPN gets `0.0.0.0/1` and
+`128.0.0.0/1`, the base's firewall counter for mesh-to-server 443 rose, and the TAK server answered on the tailnet.
+Not tested: with Wi-Fi really off (a phone's adb cannot survive that remotely).
+
+## A server with no internet: meshtak
+
+`cmd/meshtak` is a dependency-free relay for ATAK's plain `tcp` server connection (see its README). It runs on the base
+beside `openmanetd` on port 8088 (tested on the HD01's MIPS CPU from RAM: 3.2 MB resident), or on any machine on the
+mesh. `openmanetd` is untouched: it keeps publishing the nodes as CoT contacts for ATAK, serves its own UI and API on
+8080/8081/8087 (8087 there is its HTTP API, not a TAK port) and takes an ATAK device's position as an external GNSS
+source over CoT.
+
 ### Why the TAK server session could drop when the mesh stopped
 
 `updateTUN` always builds a new VPN interface, and every mesh state change ran it, even a new DHCP address alone. A
