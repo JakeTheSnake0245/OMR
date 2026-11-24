@@ -72,7 +72,20 @@ class InterruptReader(
     request = null
   }
 
+  /**
+   * Runs on a thread of its own with no one above it: anything thrown here would take the whole
+   * app down (it did, with "this request is currently queued"). Whatever happens, it ends as a
+   * radio failure the app can recover from.
+   */
   private fun loop() {
+    try {
+      pump()
+    } catch (e: Throwable) {
+      if (running) fail("interrupt reader stopped: $e") else Unit
+    }
+  }
+
+  private fun pump() {
     val req = UsbRequest()
     if (!req.initialize(connection, endpoint)) {
       onFatal("UsbRequest.initialize failed for the interrupt endpoint")
@@ -86,7 +99,15 @@ class InterruptReader(
     while (running) {
       if (!queued) {
         buf.clear()
-        if (!req.queue(buf)) {
+        // After a failed wait the request can still be in flight, and queueing it again throws
+        // "this request is currently queued": that is the state we want, so wait on it.
+        val ok =
+            try {
+              req.queue(buf)
+            } catch (_: IllegalStateException) {
+              true
+            }
+        if (!ok) {
           stats.errors.incrementAndGet()
           if (++consecutiveErrors > MAX_CONSECUTIVE_ERRORS) {
             fail("cannot queue interrupt request")
