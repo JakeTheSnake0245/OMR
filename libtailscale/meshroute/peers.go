@@ -4,6 +4,7 @@
 package meshroute
 
 import (
+	"log"
 	"net/netip"
 	"regexp"
 	"sync"
@@ -92,6 +93,9 @@ func noteAdvertised(src netip.Addr, payload []byte) {
 			peers[ip] = e
 		}
 		if e.mesh != src {
+			if e.mesh.IsValid() || e.seen.IsZero() {
+				log.Printf("mesh: tailnet peer %v is at %v on the mesh", ip, src)
+			}
 			e.badUntil = time.Time{} // a new place to try
 		}
 		e.mesh, e.seen = src, now
@@ -150,6 +154,9 @@ func noteMeshDial(dst netip.Addr, err error) {
 	defer peersMu.Unlock()
 	if e := peers[dst]; e != nil {
 		if err != nil {
+			if !peersNow().Before(e.badUntil) {
+				log.Printf("mesh: tailnet peer %v did not answer at %v on the mesh (%v); using the tailnet for a while", dst, e.mesh, err)
+			}
 			e.badUntil = peersNow().Add(peerBadFor)
 		} else {
 			e.badUntil = time.Time{}

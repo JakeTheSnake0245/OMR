@@ -5,6 +5,7 @@ package meshroute
 
 import (
 	"io"
+	"log"
 	"net"
 	"net/netip"
 	"strconv"
@@ -32,10 +33,12 @@ import (
 // Loopback is never routed into the VPN, so the relay needs no TUN address and no socket binding.
 
 // DefaultPublishedTCP and DefaultPublishedUDP are the ports published when the app does not say
-// otherwise: ATAK's direct CoT input (TCP and UDP) and the ports of its file sharing.
+// otherwise. They are what ATAK-CIV itself listens on (read from /proc/net on both test phones): its
+// direct CoT input on 4242 and the stream input on 8087 (TCP and UDP), its local web server for file
+// sharing on 8443, and 4243/udp, the QUIC endpoint newer builds advertise next to the TCP one.
 const (
-	DefaultPublishedTCP = "4242,8080,8443"
-	DefaultPublishedUDP = "4242"
+	DefaultPublishedTCP = "4242,8087,8443"
+	DefaultPublishedUDP = "4242,4243,8087"
 )
 
 const (
@@ -83,9 +86,19 @@ func SetPublishedPorts(tcpPorts, udpPorts string) {
 }
 
 func noteInboundError(err error) {
-	inboundErr.Add(1)
+	if inboundErr.Add(1) <= 5 { // the first few only: a peer retrying every second would fill the log
+		log.Printf("mesh: inbound connection to an app failed: %v", err)
+	}
 	s := err.Error()
 	lastInErr.Store(&s)
+}
+
+var loggedInbound sync.Map // port -> true once the first connection to it has been logged
+
+func noteInbound(proto string, port uint16) {
+	if _, seen := loggedInbound.LoadOrStore(proto+strconv.Itoa(int(port)), true); !seen {
+		log.Printf("mesh: a peer reached %s port %d on this phone through the mesh", proto, port)
+	}
 }
 
 // publisher holds the listeners of one pipe stack.
@@ -174,6 +187,7 @@ func servePublishedTCP(c net.Conn, port uint16) {
 		return
 	}
 	inboundTCP.Add(1)
+	noteInbound("TCP", port)
 	var wg sync.WaitGroup
 	wg.Add(1)
 	go func() {
@@ -275,6 +289,7 @@ func (p *pipeStack) relayPublishedUDP(uc *gonet.UDPConn, port uint16) {
 			noteInboundError(err)
 		} else {
 			inboundUDP.Add(1)
+			noteInbound("UDP", port)
 		}
 	}
 }

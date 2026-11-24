@@ -373,6 +373,20 @@ func (p *pipeStack) sendMulticast(pkt []byte) {
 	}
 	out := append([]byte(nil), pkt[:total]...)
 	h := header.IPv4(out)
+	// A position report names the address to reach its sender at; on the mesh that is not the
+	// tailnet address the app is bound to but the one this phone has here (cotrewrite.go).
+	if orig := netip.AddrFrom4([4]byte(out[12:16])); orig != local {
+		if np, ok := rewriteAddr(out[ihl+header.UDPMinimumSize:], orig, local); ok {
+			grown := make([]byte, 0, ihl+header.UDPMinimumSize+len(np))
+			grown = append(append(grown, out[:ihl+header.UDPMinimumSize]...), np...)
+			if len(grown) <= pipeMTU {
+				out = grown
+				h = header.IPv4(out)
+				h.SetTotalLength(uint16(len(out)))
+				header.UDP(out[ihl:]).SetLength(uint16(len(out) - ihl))
+			}
+		}
+	}
 	h.SetSourceAddress(tcpip.AddrFrom4(local.As4()))
 	h.SetChecksum(0)
 	h.SetChecksum(^h.CalculateChecksum())
