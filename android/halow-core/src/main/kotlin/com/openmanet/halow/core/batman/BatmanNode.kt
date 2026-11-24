@@ -13,7 +13,12 @@
 // This is a *leaf*: it never forwards. OGMs are not re-broadcast, broadcasts are not re-flooded and unicasts for other
 // originators are dropped, so traffic that has to cross more than one hop relies on the other nodes. Not implemented,
 // by choice: fragmentation (frames are kept under the mesh MTU instead), DAT, BLA, multicast optimisation, network
-// coding, gateways. The node does not advertise those capabilities, so peers fall back to plain flooding for it.
+// coding. The node does not advertise those capabilities, so peers fall back to plain flooding for it.
+//
+// Gateways: the node is a gateway *client* in the one way that matters on a mesh with more than one DHCP server. It
+// reads the gateway announcements in OGMs (BATADV_TVLV_GW), and sends its DHCP requests as a unicast to the best
+// gateway server instead of broadcasting them (soft-interface.c, batadv_gw_dhcp_recipient_get), so the lease, with the
+// router and DNS in it, comes from the node that has the uplink and not from whichever answers first.
 //
 // Time is injected and all work happens in [tick], [onFrame] and [sendEthernet], so the node is deterministic in
 // tests. All public methods are synchronized.
@@ -64,6 +69,10 @@ class BatmanNode(
         var bcastLastSeqno = 0L
         var bcastBits = 0L // bit i set: seqno (bcastLastSeqno - i) was seen
         var haveBcast = false
+
+        /** What this originator announces as a gateway server (gw_mode server), and when we last heard it. */
+        var gw: Bat.GwData? = null
+        var gwSeen = 0L
     }
 
     /** Where Ethernet frames for this node's client go (what bat0 would deliver upwards). */
@@ -85,6 +94,7 @@ class BatmanNode(
     private var nextOgm = 0L
     private var nextPurge = 0L
     private var started = false
+    private var startMs = 0L
     private val repeats = ArrayDeque<Pair<Long, ByteArray>>()
 
     init {
@@ -101,6 +111,7 @@ class BatmanNode(
         val now = nowMs()
         if (!started) {
             started = true
+            startMs = now
             nextElp = now
             nextOgm = now + FIRST_OGM_DELAY_MS // let our ELP reach the neighbours first: they ignore OGMs from unknown neighbours
             nextPurge = now + 1000
@@ -197,9 +208,16 @@ class BatmanNode(
             if (diff > 0 || !o.haveSeqno || diff <= -OGM_MAX_AGE) {
                 o.lastSeqno = ogm.seqno
                 o.haveSeqno = true
+                var gw: Bat.GwData? = null
                 for (t in Bat.Tvlv.parseAll(ogm.tvlv)) {
                     if (t.type == Bat.TVLV_TT && t.version == 1) Bat.TtData.parse(t.value)?.let { updateOrigTt(o, it) }
+                    if (t.type == Bat.TVLV_GW && t.version == 1) gw = Bat.GwData.parse(t.value)
                 }
+                if ((gw == null) != (o.gw == null)) {
+                    log("batman: ${Bat.macString(o.mac)} ${if (gw != null) "is a gateway (${gw.down / 10.0}/${gw.up / 10.0} Mbit)" else "is no longer a gateway"}")
+                }
+                o.gw = gw
+                if (gw != null) o.gwSeen = now
             }
         }
     }
@@ -381,6 +399,21 @@ class BatmanNode(
         if (frame.size < 14) return false
         val src = frame.copyOfRange(6, 12)
         if (!local.has(src)) local.add(src) // like batadv_tt_local_add on every frame from the soft interface
+        if (isDhcpToServer(frame)) {
+            val gw = selectedGateway()
+            if (gw != null) {
+                if (sendTo(gw.mac, Bat.unicastPacket(Bat.TTL, gw.ttvn, gw.mac, frame))) {
+                    count("dhcp.gw.tx")
+                    return true
+                }
+                // no route to it at the moment: broadcast like a node that knows no gateway
+            } else if (nowMs() - startMs < GW_WAIT_MS) {
+                // Just started: the gateway's first announcement may still be on its way, and a broadcast now would
+                // be answered by whichever DHCP server is nearest. The caller retries in a few seconds.
+                count("dhcp.gw.wait")
+                return false
+            }
+        }
         val dst = frame.copyOfRange(0, 6)
         if ((dst[0].toInt() and 1) != 0) {
             val pkt = Bat.bcastPacket(Bat.TTL, bcastSeqno++ and 0xFFFFFFFFL, ownMac, frame)
@@ -396,6 +429,31 @@ class BatmanNode(
         if (ok) count("unicast.tx")
         return ok
     }
+
+    // --- gateways --------------------------------------------------------------------------------------------
+
+    /**
+     * The gateway server to use: among the originators that announced one recently and that we have a route to, the
+     * one offering the most bandwidth, then the one with the better path.
+     */
+    private fun selectedGateway(): Originator? {
+        val now = nowMs()
+        return originators.values
+            .filter { it.gw != null && now - it.gwSeen <= GW_STALE_MS && bestNeighbour(it) != null }
+            .maxWithOrNull(compareBy<Originator>({ it.gw!!.down }, { o -> o.paths.values.maxOfOrNull { it.throughput } ?: 0L }))
+    }
+
+    /** A DHCP request from a client (BOOTP op 1, UDP to port 67), the traffic that goes to the gateway when there is one. */
+    private fun isDhcpToServer(f: ByteArray): Boolean {
+        if (f.size < 14 + 20 + 8 + 1 || Bat.u16(f, 12) != 0x0800) return false
+        val ihl = (f[14].toInt() and 0x0f) * 4
+        if (ihl < 20 || f.size < 14 + ihl + 8 + 1) return false
+        if ((f[14 + 9].toInt() and 0xFF) != 17 || Bat.u16(f, 14 + ihl + 2) != 67) return false
+        return f[14 + ihl + 8].toInt() == 1
+    }
+
+    /** The originator address of the gateway DHCP requests go to, if one has announced itself. */
+    @Synchronized fun gatewayMac(): ByteArray? = selectedGateway()?.mac?.copyOf()
 
     // --- introspection ---------------------------------------------------------------------------------------
 
@@ -421,6 +479,12 @@ class BatmanNode(
         const val PURGE_TIMEOUT_MS = 200_000L
         const val TEMP_CLIENT_TIMEOUT_MS = 600_000L
         const val TT_REQUEST_TIMEOUT_MS = 3_000L
+
+        /** A gateway announcement counts for this long (OGMs come every second). */
+        const val GW_STALE_MS = 30_000L
+
+        /** Right after the node starts, DHCP waits this long for a gateway to announce itself before it broadcasts. */
+        const val GW_WAIT_MS = 2_500L
         const val BCAST_REPEAT_MS = 30L
         const val ELP_MAX_AGE = 64
         const val OGM_MAX_AGE = 64

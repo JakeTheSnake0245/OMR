@@ -121,6 +121,108 @@ class BatmanTest {
         assertContentEquals(hex("ffffffffffff") + client + hex("0806") + ByteArray(28), out.copyOfRange(14, out.size))
     }
 
+    // --- gateways ---------------------------------------------------------------------------------------------
+
+    /** A DHCP DISCOVER as the host stack sends it: Ethernet broadcast, IPv4 UDP 68 -> 67, BOOTREQUEST. */
+    private fun dhcpDiscover(): ByteArray {
+        val bootp = ByteArray(300).also { it[0] = 1 }
+        val udpLen = 8 + bootp.size
+        val udp = hex("00440043") + byteArrayOf((udpLen shr 8).toByte(), udpLen.toByte(), 0, 0) + bootp
+        val ipLen = 20 + udp.size
+        val ip = ByteArray(20).also {
+            it[0] = 0x45; it[2] = (ipLen shr 8).toByte(); it[3] = ipLen.toByte(); it[8] = 64; it[9] = 17
+            for (i in 16..19) it[i] = 0xFF.toByte()
+        }
+        return hex("ffffffffffff") + client + hex("0800") + ip + udp
+    }
+
+    private val arpBroadcast get() = hex("ffffffffffff") + client + hex("0806") + ByteArray(28)
+
+    private fun gwOgm(from: ByteArray, seqno: Long, downTenthsMbit: Long?): ByteArray {
+        val tvlv = if (downTenthsMbit == null) ByteArray(0)
+        else Bat.Tvlv.encodeAll(listOf(Bat.Tvlv(Bat.TVLV_GW, 1, Bat.GwData(downTenthsMbit, 20).encode())))
+        return Bat.Ogm2(50, 0, seqno, from, Bat.THROUGHPUT_MAX, tvlv).encode()
+    }
+
+    private class Rig(val now: LongArray = longArrayOf(0), val radio: Radio, val node: BatmanNode)
+
+    private fun rig(): Rig {
+        val now = longArrayOf(0)
+        val radio = Radio(us)
+        val node = BatmanNode(radio, client, nowMs = { now[0] }, random = java.util.Random(1))
+        node.tick()
+        return Rig(now, radio, node)
+    }
+
+    private fun Rig.hear(from: ByteArray, down: Long?, seqno: Long = 100) {
+        node.onFrame(frame(from, Bat.Elp(from, seqno, 500).encode()))
+        node.onFrame(frame(from, gwOgm(from, seqno, down)))
+    }
+
+    @Test
+    fun `a gateway announcement is remembered, the one with the most bandwidth is chosen, and it expires`() {
+        val r = rig()
+        val big = hex("02aabbccdd01")
+        r.hear(hd01, 100)
+        assertContentEquals(hd01, r.node.gatewayMac())
+        r.hear(big, 300, seqno = 200)
+        assertContentEquals(big, r.node.gatewayMac(), "the gateway offering more bandwidth wins")
+        r.now[0] += BatmanNode.GW_STALE_MS + 1
+        assertEquals(null, r.node.gatewayMac(), "an announcement not heard again stops counting")
+    }
+
+    @Test
+    fun `an originator that stops announcing a gateway is no longer one`() {
+        val r = rig()
+        r.hear(hd01, 100, seqno = 100)
+        assertNotNull(r.node.gatewayMac())
+        r.node.onFrame(frame(hd01, gwOgm(hd01, 101, null))) // gw_mode switched off: the next OGM has no gateway TVLV
+        assertEquals(null, r.node.gatewayMac())
+    }
+
+    @Test
+    fun `DHCP requests go to the gateway as a unicast, everything else is still flooded`() {
+        val r = rig()
+        r.hear(hd01, 100)
+        r.radio.sent.clear()
+
+        val dhcp = dhcpDiscover()
+        assertTrue(r.node.sendEthernet(dhcp))
+        assertEquals(0, r.radio.ofType(Bat.BCAST).size, "a DHCP request must not be broadcast: every server would answer")
+        val uni = r.radio.ofType(Bat.UNICAST).single().second
+        assertContentEquals(hd01, Bat.mac(uni, 4), "addressed to the gateway originator")
+        assertContentEquals(dhcp, uni.copyOfRange(Bat.UNICAST_HLEN, uni.size), "the frame inside is the request, unchanged")
+
+        r.radio.sent.clear()
+        assertTrue(r.node.sendEthernet(arpBroadcast))
+        assertEquals(1, r.radio.ofType(Bat.BCAST).size, "ARP and the rest are flooded as before")
+        assertEquals(0, r.radio.ofType(Bat.UNICAST).size)
+    }
+
+    @Test
+    fun `with no gateway known the first request is held for a moment, then broadcast`() {
+        val r = rig()
+        r.now[0] = 100
+        assertTrue(!r.node.sendEthernet(dhcpDiscover()), "held: the gateway's announcement may be on its way")
+        assertEquals(0, r.radio.ofType(Bat.BCAST).size)
+
+        r.now[0] = BatmanNode.GW_WAIT_MS + 500 // the host stack retries after a few seconds
+        r.radio.sent.clear()
+        assertTrue(r.node.sendEthernet(dhcpDiscover()))
+        assertEquals(1, r.radio.ofType(Bat.BCAST).size, "a mesh with no gateway still gets a lease, from whoever answers")
+    }
+
+    @Test
+    fun `when the gateway has gone the request is broadcast again`() {
+        val r = rig()
+        r.hear(hd01, 100)
+        r.now[0] += BatmanNode.GW_STALE_MS + 1
+        r.radio.sent.clear()
+        assertTrue(r.node.sendEthernet(dhcpDiscover()))
+        assertEquals(1, r.radio.ofType(Bat.BCAST).size)
+        assertEquals(0, r.radio.ofType(Bat.UNICAST).size)
+    }
+
     @Test
     fun `a table that does not add up is requested from the originator`() {
         var now = 0L

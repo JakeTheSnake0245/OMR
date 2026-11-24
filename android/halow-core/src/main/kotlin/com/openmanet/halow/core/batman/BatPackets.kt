@@ -24,6 +24,7 @@ object Bat {
     const val UNICAST_TVLV = 0x44
 
     const val TVLV_TT = 0x04
+    const val TVLV_GW = 0x01
 
     const val ICMP_ECHO_REPLY = 0
     const val ICMP_ECHO_REQUEST = 8
@@ -144,6 +145,21 @@ object Bat {
                 }
                 return out
             }
+        }
+    }
+
+    // --- gateway TVLV ----------------------------------------------------------------------------------------
+
+    /**
+     * struct batadv_tvlv_gateway_data: what a node with gw_mode server announces in its OGMs, the bandwidth it can
+     * offer, in units of 100 kbit/s. A node that announces it is the one with the uplink.
+     */
+    class GwData(val down: Long, val up: Long) {
+        fun encode(): ByteArray =
+            java.nio.ByteBuffer.allocate(8).putInt(down.toInt()).putInt(up.toInt()).array()
+
+        companion object {
+            fun parse(b: ByteArray): GwData? = if (b.size < 8) null else GwData(u32(b, 0), u32(b, 4))
         }
     }
 
