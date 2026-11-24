@@ -135,6 +135,24 @@ is no other network (default), or always. Tested with Always while Wi-Fi was up:
 `128.0.0.0/1`, the base's firewall counter for mesh-to-server 443 rose, and the TAK server answered on the tailnet.
 Not tested: with Wi-Fi really off (a phone's adb cannot survive that remotely).
 
+## A radio that stops answering (found 2026-11-24)
+
+The test dongles sit behind a USB hub chain (Genesys hub with a card reader and a flash drive, a second hub, then the
+dongle, 500 mA) and now and then stop answering: every transfer fails, the driver concludes "device detached"
+(`MorseHw.irqPump`, three failures in a row, as `morse_usb_int_handler` does) and stops. Android sends no detach for
+that (the device is still enumerated, and a re-attach goes only to an activity, never to a background app), so the
+mesh stayed dead until someone replugged: the S22 for 35 minutes.
+
+`HaLow.radioFault` is the one path for every way the radio can fail: the 1 s monitor sees `bus.isAttached` false, the
+interrupt endpoint failed, the firmware halted, the chip ID cannot be read, the boot fails or is cut short. It stops the
+mesh cleanly (`MeshController.onRadioLost`, not a user stop, so AutoStart restarts it), resets the USB device
+(`USBDEVFS_RESET` through `Libtailscale.usbReset` on the connection's descriptor), waits up to 2 minutes for the dongle
+to be on the bus, and opens it and boots the firmware again; `RadioRecovery` sets the pauses (2, 4, 8, 16, then 30 s),
+gives up after 40 attempts ("unplug and replug") and starts over after two stable minutes. `watchUsb` opens a dongle
+that comes back on the bus with our permission while the phone shows "no dongle". A detach broadcast during a restart is
+part of it. Proven on the S22's dead dongle (chip read failed, reset, chip ID read, boot OK, mesh up, lease from the
+base). Not proven: whether the reset also cures a dongle that has really browned out (it cannot cure a missing cable).
+
 ## A server with no internet: meshtak
 
 `cmd/meshtak` is a dependency-free relay for ATAK's plain `tcp` server connection (see its README). It runs on the base
