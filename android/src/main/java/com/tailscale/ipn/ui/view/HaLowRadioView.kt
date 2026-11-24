@@ -467,12 +467,14 @@ private fun ProfileEditor(initial: MeshProfile, isNew: Boolean, onDone: (MeshPro
               DropdownMenuItem(
                   text = { Text(cc) },
                   onClick = {
+                    val oldCountry = country
+                    val oldBw = bw
                     country = cc
                     countryMenu = false
-                    // keep what still exists in the new country, else the first valid choice
+                    // keep the bandwidth if the new country has it, and the frequency (or the
+                    // nearest one that exists there), not the first channel of the list
                     if (bw !in S1gPlan.widths(cc)) bw = S1gPlan.widths(cc).first()
-                    if (channel !in S1gPlan.channels(cc, bw))
-                        channel = S1gPlan.channels(cc, bw).first()
+                    channel = nearestChannel(oldCountry, oldBw, channel, cc, bw)
                   },
               )
             }
@@ -484,9 +486,10 @@ private fun ProfileEditor(initial: MeshProfile, isNew: Boolean, onDone: (MeshPro
             FilterChip(
                 selected = bw == w,
                 onClick = {
+                  val oldBw = bw
                   bw = w
-                  if (channel !in S1gPlan.channels(country, w))
-                      channel = S1gPlan.channels(country, w).first()
+                  // stay on the same frequency (or the nearest channel to it) at the new width
+                  channel = nearestChannel(country, oldBw, channel, country, w)
                   if (primBw > w) primBw = w
                   if (primIdx >= w) primIdx = 0
                 },
@@ -704,6 +707,28 @@ private fun ProfileEditor(initial: MeshProfile, isNew: Boolean, onDone: (MeshPro
       }
     }
   }
+}
+
+/**
+ * The channel to use after the bandwidth or country changed: the one whose centre frequency is
+ * nearest the old one, so a 925.0 MHz network stays at 925 MHz when the width is switched and back
+ * (falling back to the first channel only when the old frequency cannot be worked out).
+ */
+private fun nearestChannel(
+    oldCountry: String,
+    oldBw: Int,
+    oldChannel: Int,
+    newCountry: String,
+    newBw: Int,
+): Int {
+  val candidates = S1gPlan.channels(newCountry, newBw)
+  val oldKhz =
+      S1gPlan.classFor(oldCountry, oldBw, oldChannel)?.centreKhz(oldChannel)?.toLong()
+          ?: return candidates.firstOrNull() ?: oldChannel
+  return candidates.minByOrNull { c ->
+    val khz = S1gPlan.classFor(newCountry, newBw, c)?.centreKhz(c)?.toLong() ?: Long.MAX_VALUE / 2
+    kotlin.math.abs(khz - oldKhz)
+  } ?: oldChannel
 }
 
 @Composable

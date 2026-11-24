@@ -273,33 +273,37 @@ fun MainView(
               }
           Ipn.State.NoState -> StartingView()
           else -> {
-            // OpenRoute: the local mesh does not need the tailnet. Signed out or switched off
-            // with the mesh up, show the dashboard (with the way to connect) rather than only a
-            // login page. Nothing here starts the tailnet by itself: the banner is an offer, and
-            // the VPN permission the mesh VPN needs is asked for on its own (never connecting).
-            val localMesh by com.tailscale.ipn.mesh.MeshRouter.status.collectAsState()
-            if (localMesh.linkUp &&
-                (state == Ipn.State.NeedsLogin || state == Ipn.State.Stopped)) {
+            // OpenRoute: the app's home is the dashboard, and the tailnet is something it offers,
+            // not something it demands. Signed out (a first install) or switched off, the person
+            // still gets the radio setup, the mesh and its status; the tailnet is a card to sign in
+            // or connect. Nothing here starts the tailnet by itself, and the VPN permission the
+            // mesh needs is asked for on its own (never connecting).
+            if (state == Ipn.State.NeedsLogin || state == Ipn.State.Stopped) {
               val permitted =
                   remember(state, isPrepared) {
                     android.net.VpnService.prepare(com.tailscale.ipn.App.get()) == null
                   }
+              val radio by com.openmanet.halow.HaLow.ui.collectAsState()
               OpsDashboard(
                   viewModel = viewModel,
                   onNavigateToDevices = navigation.onNavigateToDevices,
                   onNavigateToMesh = navigation.onNavigateToMesh,
                   onNavigateToHaLow = navigation.onNavigateToHaLow,
-                onNavigateToRadio = navigation.onNavigateToRadio,
+                  onNavigateToRadio = navigation.onNavigateToRadio,
                   banner = {
-                    if (!permitted) {
-                      VpnPermissionBanner { viewModel.requestVpnPermissionOnly() }
-                    } else {
+                    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                      if (!permitted && radio.phase != com.openmanet.halow.HaLow.Phase.NO_DEVICE) {
+                        VpnPermissionBanner { viewModel.requestVpnPermissionOnly() }
+                      }
                       TailnetBanner(
                           needsLogin = state == Ipn.State.NeedsLogin,
                           onAction = {
                             if (state == Ipn.State.NeedsLogin) viewModel.login()
                             else viewModel.toggleVpn(desiredState = true)
                           },
+                          onCustomServer =
+                              if (state == Ipn.State.NeedsLogin) navigation.onNavigateToCustomControl
+                              else null,
                       )
                     }
                   },

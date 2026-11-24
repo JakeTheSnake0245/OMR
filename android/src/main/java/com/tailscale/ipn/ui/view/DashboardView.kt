@@ -299,11 +299,16 @@ private fun SummaryCard(headline: String, detail: String, color: Color) {
 }
 
 /**
- * Shown above the tiles while the tailnet is signed out or switched off but the local mesh is up:
- * the mesh does not need it, so this is an offer, not a gate.
+ * Shown above the tiles while the tailnet is signed out or switched off: the mesh does not need
+ * it, so this is an offer, not a gate. [onCustomServer], when given, adds a link to sign in to a
+ * server of your own (Headscale) instead of the default one.
  */
 @Composable
-fun TailnetBanner(needsLogin: Boolean, onAction: () -> Unit) {
+fun TailnetBanner(
+    needsLogin: Boolean,
+    onAction: () -> Unit,
+    onCustomServer: (() -> Unit)? = null,
+) {
   val shape = RoundedCornerShape(12.dp)
   Column(
       modifier =
@@ -327,8 +332,15 @@ fun TailnetBanner(needsLogin: Boolean, onAction: () -> Unit) {
         style = MaterialTheme.typography.bodyMedium,
         color = MaterialTheme.colorScheme.onSurfaceVariant,
     )
-    Button(onClick = onAction) {
-      Text(stringResource(if (needsLogin) R.string.log_in else R.string.connect))
+    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+      Button(onClick = onAction) {
+        Text(stringResource(if (needsLogin) R.string.log_in else R.string.connect))
+      }
+      if (onCustomServer != null) {
+        androidx.compose.material3.TextButton(onClick = onCustomServer) {
+          Text(stringResource(R.string.dash_banner_custom_server))
+        }
+      }
     }
   }
 }

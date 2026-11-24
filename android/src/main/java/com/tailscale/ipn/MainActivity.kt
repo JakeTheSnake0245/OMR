@@ -148,11 +148,13 @@ class MainActivity : ComponentActivity() {
     super.onCreate(savedInstanceState)
 
     pendingDeepLink = deepLinkUri(intent)
-    // OpenMANET_Route: launched by plugging in the HaLow dongle.
-    HaLow.handleIntent(intent)
 
-    // grab app to make sure it initializes
+    // grab app to make sure it initializes (HaLow is initialised in App's start-up)
     App.get()
+    // OpenMANET_Route: launched by plugging in the HaLow dongle. This must come after App.get():
+    // handling the intent before HaLow was initialised crashed a cold start with
+    // "lateinit property usb has not been initialized".
+    HaLow.handleIntent(intent)
     appViewModel = (application as App).getAppScopedViewModel()
     viewModel =
         ViewModelProvider(this, MainViewModelFactory(appViewModel)).get(MainViewModel::class.java)

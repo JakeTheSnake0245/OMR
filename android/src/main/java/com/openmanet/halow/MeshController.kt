@@ -25,6 +25,7 @@ import java.nio.file.Files
 import java.nio.file.attribute.PosixFilePermissions
 import java.security.SecureRandom
 import java.util.concurrent.ConcurrentHashMap
+import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -82,7 +83,17 @@ object MeshController {
    */
   val autoStart = AutoStart()
 
-  private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+  // An exception that escapes a mesh task (the usual one: the USB layer's "device detached" when
+  // the dongle is pulled under a running mesh) must not take the whole app down; onRadioLost()
+  // does the clean-up.
+  private val scope =
+      CoroutineScope(
+          SupervisorJob() +
+              Dispatchers.IO +
+              CoroutineExceptionHandler { _, e ->
+                HaLowLog.line("mesh: background task stopped: ${e.message ?: e}")
+              }
+      )
 
   private class Run(
       val profile: MeshProfile,
@@ -283,8 +294,22 @@ object MeshController {
           delay(500)
         }
       }
-      start()?.let { HaLowLog.line("mesh: restart refused — $it") }
+      // the automatic start may have brought it back already, which is just as good
+      start()?.takeIf { !it.contains("already running") }?.let {
+        HaLowLog.line("mesh: restart refused — $it")
+      }
     }
+  }
+
+  /**
+   * The dongle went away (unplugged, or the radio reset) under a running mesh. Stops the mesh
+   * cleanly. This is not the person stopping it: once the radio is running again, [AutoStart]
+   * starts it by itself, so unplugging and replugging the dongle just works.
+   */
+  fun onRadioLost() {
+    if (synchronized(this) { run } == null) return
+    HaLowLog.line("mesh: the radio went away, stopping the mesh")
+    stopRun()
   }
 
   private fun stopRun() {

@@ -511,6 +511,7 @@
     <string name="dash_setup_title">Choose your network</string>
     <string name="dash_setup_body">Enter the network name and password, then pick the channel, bandwidth and power. The radio firmware is already built in.</string>
     <string name="dash_setup_button">Set up</string>
+    <string name="dash_banner_custom_server">Use your own server</string>
     <string name="dash_banner_vpn_title">Allow the VPN</string>
     <string name="dash_banner_vpn_body">Apps like ATAK reach the mesh through a VPN on this phone. Allow it once and the mesh works with no internet at all.</string>
     <string name="dash_banner_vpn_button">Allow</string>

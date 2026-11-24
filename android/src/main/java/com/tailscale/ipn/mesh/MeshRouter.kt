@@ -35,6 +35,7 @@ import com.tailscale.ipn.NetworkChangeCallback
 import com.tailscale.ipn.R
 import com.tailscale.ipn.util.TSLog
 import java.net.Inet4Address
+import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -182,7 +183,13 @@ object MeshRouter {
   private val _status = MutableStateFlow(Status())
   val status: StateFlow<Status> = _status
 
-  private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+  // An exception escaping one of the router's background watchers must not take the app down.
+  private val scope =
+      CoroutineScope(
+          SupervisorJob() +
+              Dispatchers.IO +
+              CoroutineExceptionHandler { _, e -> TSLog.w(TAG, "background task stopped: $e") }
+      )
   private val handler = Handler(Looper.getMainLooper())
 
   private lateinit var appContext: Context

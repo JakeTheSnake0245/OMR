@@ -42,6 +42,7 @@ import com.tailscale.ipn.BuildConfig
 import java.io.File
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicLong
+import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -142,7 +143,17 @@ object HaLow {
   private const val PRODUCT_ID = 0x8100
   private const val HEALTH_INTERVAL_MS = 30_000L // watchdog_interval_secs default, watchdog.c:30
 
-  private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+  // An exception that escapes a background task (the usual one: the USB layer's "device detached"
+  // when the dongle is pulled mid-transfer) must not take the whole app down; the unplug itself is
+  // handled by the detach receiver.
+  private val scope =
+      CoroutineScope(
+          SupervisorJob() +
+              Dispatchers.Default +
+              CoroutineExceptionHandler { _, e ->
+                HaLowLog.line("radio: background task stopped: ${e.message ?: e}")
+              }
+      )
   private val opLock = Mutex()
   private val trace = HaLowTrace()
   private val _ui = MutableStateFlow(UiState())
@@ -193,6 +204,9 @@ object HaLow {
               if (session?.device?.deviceName == dev.deviceName) {
                 closeSession()
                 setStatus(Phase.NO_DEVICE, "Dongle unplugged", "Plug it back in to reconnect.")
+                // A mesh running on that radio cannot go on: stop it cleanly, so that it starts
+                // again by itself (see AutoStart) when the dongle comes back.
+                MeshController.onRadioLost()
               }
             }
           }
@@ -229,6 +243,8 @@ object HaLow {
   /** From MainActivity.onCreate/onNewIntent. Returns true if the intent was a HaLow USB event. */
   fun handleIntent(intent: Intent?): Boolean {
     if (intent?.action != UsbManager.ACTION_USB_DEVICE_ATTACHED) return false
+    // Not started yet (a cold start by plugging the dongle in): init() finds the dongle itself.
+    if (!initialised) return false
     val dev = intent.usbDevice() ?: return false
     if (dev.vendorId != VENDOR_ID || dev.productId != PRODUCT_ID) return false
     HaLowLog.line("ATTACHED via intent: ${dev.deviceName}")

@@ -197,7 +197,30 @@ country changed, since regulatory data is set at boot) without counting as a use
 hotspot), else the default network (the phone on the node's own Wi-Fi), and with the dongle they go through the mesh VPN.
 Verified on the S22 over the dongle: the base's portal answers HTTP 200 on port 80 and a TLS server answers on 443.
 
+## First run, and what must never crash the app
+
+**First install.** The main screen is the dashboard whenever the tailnet is signed out or off (`MainView`, states NeedsLogin
+and Stopped), not only once the mesh is up: the radio setup, the mesh and its status are there at once, and the tailnet is
+a card ("Sign in" / "Connect", plus "Use your own server" for Headscale). Nothing there starts the tailnet by itself, and
+the VPN permission the mesh needs is requested on its own (`MainViewModel.requestVpnPermissionOnly`); the older helper
+`showVPNPermissionLauncherIfUnauthorized` starts the tailnet whenever the permission is already granted.
+
+**Two crashes seen on a phone, both fixed.** (1) `lateinit property usb has not been initialized`: `MainActivity.onCreate`
+handled the dongle's USB-attach intent before `App.get()`, which is what initialises HaLow, so launching the app by plugging
+the dongle in on a cold start crashed; the call now comes after `App.get()` and `HaLow.handleIntent` ignores intents before
+init. (2) `device detached (MORSE_USB_FLAG_ATTACHED clear)`: pulling the dongle under a running mesh threw out of a background
+coroutine with no handler and killed the app; the HaLow, mesh and router scopes now have a `CoroutineExceptionHandler`, and the
+detach receiver calls `MeshController.onRadioLost()`, which stops the mesh cleanly (not as a user Stop) so `AutoStart`
+brings it back when the radio is running again. Changing bandwidth or country in the profile editor now keeps the same
+frequency (`nearestChannel`) instead of jumping to the first channel of the list, which had moved a 925 MHz network to 903 MHz.
+
+**Matching the HD01.** The HD01's own radio tool (`morse_cli -i wlh0 channel`) and `uci show wireless.radio1` give what a
+phone profile must equal: 925.000 MHz (US channel 46), operating bandwidth 2 MHz, primary 1 MHz at index 0, mesh id
+`openmanet`, SAE, 27 dBm. Both phones' profiles were checked against it and match (TX power is per phone: 25 and 26 dBm).
+
 ## Not verified
+
+Unplugging and replugging a dongle on a phone after the crash fixes (the code paths were fixed from the stack traces).
 
 ATAK's *display* of mesh SA (a contact appearing from the mesh) was not watched: nothing on the mesh was sending SA
 with a position, and an app socket joined the same way stands in for it. The laptop's TAK client (TAKAware) joins only
