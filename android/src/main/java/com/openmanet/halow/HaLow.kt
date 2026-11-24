@@ -685,7 +685,12 @@ object HaLow {
   private suspend fun bootLocked(s: DongleSession) {
     val fwFile = store.firmwareFile()
     if (fwFile == null) {
-      setStatus(Phase.READY, "No firmware selected", "Import mm8108b2-flm-rl.bin to continue.")
+      setStatus(
+          Phase.READY,
+          "No radio firmware",
+          if (store.hasBundled()) "The bundled firmware could not be read; reinstall the app."
+          else "This build has no firmware bundled: import mm8108b2-rl.bin to continue.",
+      )
       return
     }
     stopMonitors()

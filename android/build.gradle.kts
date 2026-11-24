@@ -63,6 +63,12 @@ android {
   flavorDimensions += "version"
   namespace = "com.tailscale.ipn"
 
+  // OpenRoute: the radio's firmware and BCF files are bundled from android/radio-assets/ when that
+  // folder exists (git-ignored: the files are never committed). The app copies them into its own
+  // storage on first run, so the person never has to import anything. A build without the folder
+  // still works; the firmware can then be imported by hand.
+  sourceSets["main"].assets.srcDir("radio-assets")
+
   // OpenRoute: release signing key, configured in keystore.properties (not in git).
   val keystoreProperties = Properties()
   rootProject

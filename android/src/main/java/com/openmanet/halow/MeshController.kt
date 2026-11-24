@@ -256,6 +256,38 @@ object MeshController {
     // Every caller is a person (the Stop button, the debug command): do not start it again behind
     // their back until the dongle is replugged.
     autoStart.userStopped = true
+    stopRun()
+  }
+
+  /**
+   * The active profile was edited (frequency, bandwidth, power, network name, password): apply it
+   * now by restarting a running mesh with the new settings. If the country changed the radio is
+   * rebooted first, because its regulatory data is set at boot. A mesh that is not running is left
+   * alone (it picks the new settings up when it starts), and this is never counted as the person
+   * stopping the mesh, so it comes back by itself.
+   */
+  fun applyProfileChange() {
+    if (synchronized(this) { run } == null) return
+    HaLowLog.line("mesh: profile changed, restarting with the new settings")
+    stopRun()
+    scope.launch {
+      delay(1000)
+      val wanted = HaLowProfiles.active()?.country
+      val booted = HaLow.bootedCountry
+      if (wanted != null && booted != null && !booted.equals(wanted, ignoreCase = true)) {
+        HaLow.bootNow()
+        // wait for the radio to be running again (about ten seconds)
+        repeat(40) {
+          if (HaLow.ui.value.phase == HaLow.Phase.RUNNING && HaLow.bootedCountry == wanted.uppercase())
+              return@repeat
+          delay(500)
+        }
+      }
+      start()?.let { HaLowLog.line("mesh: restart refused — $it") }
+    }
+  }
+
+  private fun stopRun() {
     val r = synchronized(this) { run } ?: return
     r.stopping = true
     HaLowLog.line("mesh: stopping")

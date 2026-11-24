@@ -131,6 +131,8 @@ data class MainViewNavigation(
     val onNavigateToHaLow: () -> Unit,
     val onNavigateToCustomControl: () -> Unit,
     val onNavigateToDevices: () -> Unit,
+    /** Straight to the radio settings (frequency, bandwidth, power, network name, password). */
+    val onNavigateToRadio: () -> Unit = {},
 )
 
 @OptIn(ExperimentalPermissionsApi::class, ExperimentalMaterial3Api::class)
@@ -249,6 +251,7 @@ fun MainView(
                 onNavigateToDevices = navigation.onNavigateToDevices,
                 onNavigateToMesh = navigation.onNavigateToMesh,
                 onNavigateToHaLow = navigation.onNavigateToHaLow,
+                onNavigateToRadio = navigation.onNavigateToRadio,
             )
           }
           // OpenRoute: offline (e.g. radio only), the backend starts from its cached tailnet
@@ -263,6 +266,7 @@ fun MainView(
                     onNavigateToDevices = navigation.onNavigateToDevices,
                     onNavigateToMesh = navigation.onNavigateToMesh,
                     onNavigateToHaLow = navigation.onNavigateToHaLow,
+                onNavigateToRadio = navigation.onNavigateToRadio,
                 )
               } else {
                 StartingView()
@@ -285,6 +289,7 @@ fun MainView(
                   onNavigateToDevices = navigation.onNavigateToDevices,
                   onNavigateToMesh = navigation.onNavigateToMesh,
                   onNavigateToHaLow = navigation.onNavigateToHaLow,
+                onNavigateToRadio = navigation.onNavigateToRadio,
                   banner = {
                     if (!permitted) {
                       VpnPermissionBanner { viewModel.requestVpnPermissionOnly() }

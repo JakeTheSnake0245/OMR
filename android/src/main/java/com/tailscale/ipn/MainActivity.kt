@@ -342,6 +342,7 @@ class MainActivity : ComponentActivity() {
                       },
                       onNavigateToMesh = { navController.navigate("mesh") },
                       onNavigateToHaLow = { navController.navigate("halow") },
+                      onNavigateToRadio = { navController.navigate("halowRadio") },
                       onNavigateToCustomControl = {
                         navController.navigate("loginWithCustomControl")
                       },

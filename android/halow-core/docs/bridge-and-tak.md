@@ -173,6 +173,30 @@ normal stack; ATAK joined 239.2.3.1 and 224.10.10.1 on the new interface by itse
 6/6 in both directions; tailnet back on → one interface (`tun0=100.64.0.23/32`), no stale duplicate, TAK sessions back.
 Needs the VPN permission granted once (any earlier Connect did it); a never-run phone still has to show that dialog.
 
+## Radio firmware is built in; the radio is set from one screen
+
+**Firmware.** Nothing is committed to git: Morse's licence only allows redistributing the firmware "complete, unmodified"
+with the SLA. A build made on a machine that has the files in `android/radio-assets/radio/` (git-ignored, `*.bin` too)
+carries them inside the APK (`sourceSets["main"].assets.srcDir("radio-assets")`), and `FirmwareStore.seedBundled()` copies
+them into the app's own storage on first run. The BCF is chosen from the dongle's OTP board type, and the default firmware
+is the softMAC `mm8108*-rl.bin` the mesh needs (a `-flm-` image is refused for the mesh). Verified on a Galaxy S22: fresh
+install of the production build, no import → `chip MM8108B2; OTP board=0x0807; firmware 14 segments / 412372 bytes; boot code
+255 = Boot completed successfully`. A build without the folder still works; the import rows only show in debug builds or
+when no firmware is present at all. **Handing the APK to anyone else is a licensing step for you**, not something the
+repository does.
+
+**Radio settings** (Mesh → Radio settings, or the "Set up" prompt on the main screen the first time): network name (mesh
+ID), password (SAE, kept in encrypted storage), country, bandwidth, channel with its frequency in MHz, and TX power, all on
+one screen like the OpenMANET web GUI; the rest (beacon, RSSI, max links, forwarding, MBCA, batman algorithm, static IP) is
+under Advanced. The first network saved becomes the active one, and **saving the active network applies it**:
+`MeshController.applyProfileChange()` restarts a running mesh with the new settings (rebooting the radio first when the
+country changed, since regulatory data is set at boot) without counting as a user Stop.
+
+**Node web GUI** (Mesh → Node web GUI): opens an OpenMANET node's own portal inside the app through a loopback proxy
+(`NodeProxyHost`). Upstream connections go through the mesh link's Android network when there is one (Ethernet, Wi-Fi,
+hotspot), else the default network (the phone on the node's own Wi-Fi), and with the dongle they go through the mesh VPN.
+Verified on the S22 over the dongle: the base's portal answers HTTP 200 on port 80 and a TLS server answers on 443.
+
 ## Not verified
 
 ATAK's *display* of mesh SA (a contact appearing from the mesh) was not watched: nothing on the mesh was sending SA

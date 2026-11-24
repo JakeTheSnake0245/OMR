@@ -29,6 +29,7 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -71,6 +72,14 @@ fun HaLowRadioView(onBack: () -> Unit) {
   var exporting by remember { mutableStateOf<MeshProfile?>(null) }
   var message by remember { mutableStateOf<String?>(null) }
   var startError by remember { mutableStateOf<String?>(null) }
+
+  // First run: nothing to list yet, so open the editor straight away with a blank network.
+  LaunchedEffect(Unit) {
+    if (HaLowProfiles.profilesFlow.value.isEmpty()) {
+      editing = newProfileTemplate()
+      editingIsNew = true
+    }
+  }
 
   val edited = editing
   if (edited != null) {
@@ -488,9 +497,12 @@ private fun ProfileEditor(initial: MeshProfile, isNew: Boolean, onDone: (MeshPro
         Box(modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp)) {
           OutlinedButton(onClick = { channelMenu = true }, enabled = channels.isNotEmpty()) {
             Text(
-                if (channel in channels)
-                    "${stringResource(R.string.halow_profile_channel)} $channel"
-                else stringResource(R.string.halow_radio_pick_channel)
+                if (channel in channels) {
+                  val mhz =
+                      S1gPlan.classFor(country, bw, channel)?.centreKhz(channel)?.let { it / 1000.0 }
+                  "${stringResource(R.string.halow_profile_channel)} $channel" +
+                      (mhz?.let { " · $it MHz" } ?: "")
+                } else stringResource(R.string.halow_radio_pick_channel)
             )
           }
           DropdownMenu(expanded = channelMenu, onDismissRequest = { channelMenu = false }) {
@@ -506,6 +518,14 @@ private fun ProfileEditor(initial: MeshProfile, isNew: Boolean, onDone: (MeshPro
             }
           }
         }
+        // Transmit power is one of the four things the radio is set by (channel, bandwidth, power,
+        // network), so it is here with them rather than under "Advanced".
+        FieldRow {
+          NumberField(stringResource(R.string.halow_profile_tx), tx, Modifier.weight(1f)) {
+            tx = it
+          }
+        }
+        SubtleText(stringResource(R.string.halow_profile_tx_help))
         Lists.MutedHeader(stringResource(R.string.halow_profile_primary_width))
         ChipRow {
           listOf(1, 2)
@@ -572,9 +592,6 @@ private fun ProfileEditor(initial: MeshProfile, isNew: Boolean, onDone: (MeshPro
                 negative = true,
             ) {
               rssi = it
-            }
-            NumberField(stringResource(R.string.halow_profile_tx), tx, Modifier.weight(1f)) {
-              tx = it
             }
           }
           Setting.Switch(
@@ -667,8 +684,15 @@ private fun ProfileEditor(initial: MeshProfile, isNew: Boolean, onDone: (MeshPro
                   val p = build()
                   HaLowProfiles.save(p)
                   if (password.isNotEmpty()) HaLowProfiles.setPassword(p.id, password)
-                  if (HaLowProfiles.activeId == p.id)
-                      HaLowProfiles.activeId = p.id // re-apply the country
+                  // The first network entered becomes the active one: a person who has just typed
+                  // their network name and password wants the radio to join it.
+                  if (HaLowProfiles.activeId == null) HaLowProfiles.activeId = p.id
+                  if (HaLowProfiles.activeId == p.id) {
+                    HaLowProfiles.activeId = p.id // re-apply the country
+                    // Frequency, bandwidth, power, name and password take effect now, not at the
+                    // next start: a running mesh is restarted with them.
+                    MeshController.applyProfileChange()
+                  }
                   onDone(p)
                 }
               }

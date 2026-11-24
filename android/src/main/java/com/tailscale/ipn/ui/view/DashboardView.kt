@@ -60,9 +60,11 @@ fun OpsDashboard(
     onNavigateToDevices: () -> Unit,
     onNavigateToMesh: () -> Unit,
     onNavigateToHaLow: () -> Unit,
+    onNavigateToRadio: () -> Unit = {},
     banner: (@Composable () -> Unit)? = null,
 ) {
   val halow by com.openmanet.halow.HaLow.ui.collectAsState()
+  val profiles by com.openmanet.halow.HaLowProfiles.profilesFlow.collectAsState()
   val netmap by viewModel.netmap.collectAsState()
   val mesh by MeshRouter.status.collectAsState()
   val meshHost by com.openmanet.halow.MeshController.state.collectAsState()
@@ -74,8 +76,20 @@ fun OpsDashboard(
       modifier = Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(16.dp),
       verticalArrangement = Arrangement.spacedBy(12.dp),
   ) {
-    val (headline, summary, summaryColor) = summaryFor(mesh, halow, meshHost, !reachingServer)
+    // A LongWave phone with a dongle but no network entered yet has nothing to join: say so, and
+    // go straight to the radio settings. (The firmware is built in, so that is all it needs.)
+    val needsNetwork =
+        longwave && profiles.isEmpty() && halow.phase != com.openmanet.halow.HaLow.Phase.NO_DEVICE
+    val (headline, summary, summaryColor) =
+        if (needsNetwork)
+            Triple(
+                stringResource(R.string.dash_sum_setup),
+                stringResource(R.string.dash_setup_detail),
+                statusAmber,
+            )
+        else summaryFor(mesh, halow, meshHost, !reachingServer)
     SummaryCard(headline, summary, summaryColor)
+    if (needsNetwork) SetupBanner(onNavigateToRadio)
     banner?.invoke()
     SectionLabel(stringResource(R.string.dash_links))
 
@@ -108,12 +122,16 @@ fun OpsDashboard(
       )
     }
 
+    // "Linked" means the mesh is actually joined, not merely that its address range is configured.
     val meshValue =
         when {
           !mesh.enabled -> R.string.dash_off
-          mesh.routes.isNotEmpty() && mesh.meshHostAlive == false -> R.string.dash_degraded
-          mesh.routes.isNotEmpty() -> R.string.dash_linked
+          needsNetwork -> R.string.dash_mesh_not_set_up
+          mesh.linkUp && mesh.routes.isNotEmpty() && mesh.meshHostAlive == false ->
+              R.string.dash_degraded
+          mesh.linkUp && mesh.routes.isNotEmpty() -> R.string.dash_linked
           mesh.linkUp -> R.string.dash_link_up
+          longwave -> R.string.dash_mesh_joining
           else -> R.string.dash_no_link
         }
     val resources = LocalContext.current.resources
@@ -121,7 +139,8 @@ fun OpsDashboard(
         label = stringResource(R.string.dash_mesh),
         value = stringResource(meshValue),
         detail =
-            if (longwave && meshHost.address != null)
+            if (needsNetwork) stringResource(R.string.dash_mesh_setup_detail)
+            else if (longwave && meshHost.address != null)
                 listOfNotNull(
                         meshHost.address,
                         meshHost.peers.size
@@ -311,6 +330,36 @@ fun TailnetBanner(needsLogin: Boolean, onAction: () -> Unit) {
     Button(onClick = onAction) {
       Text(stringResource(if (needsLogin) R.string.log_in else R.string.connect))
     }
+  }
+}
+
+/**
+ * First run with a dongle: the radio needs a network to join. The firmware is already in the app,
+ * so this is the one thing left to enter.
+ */
+@Composable
+fun SetupBanner(onSetUp: () -> Unit) {
+  val shape = RoundedCornerShape(12.dp)
+  Column(
+      modifier =
+          Modifier.fillMaxWidth()
+              .clip(shape)
+              .background(MaterialTheme.colorScheme.surfaceContainerHighest)
+              .border(1.dp, statusAmber.copy(alpha = 0.7f), shape)
+              .padding(16.dp),
+      verticalArrangement = Arrangement.spacedBy(6.dp),
+  ) {
+    Text(
+        text = stringResource(R.string.dash_setup_title),
+        style = MaterialTheme.typography.titleMedium,
+        fontWeight = FontWeight.SemiBold,
+    )
+    Text(
+        text = stringResource(R.string.dash_setup_body),
+        style = MaterialTheme.typography.bodyMedium,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+    )
+    Button(onClick = onSetUp) { Text(stringResource(R.string.dash_setup_button)) }
   }
 }
 

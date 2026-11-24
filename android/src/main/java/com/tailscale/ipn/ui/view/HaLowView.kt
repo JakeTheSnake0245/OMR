@@ -104,6 +104,7 @@ fun HaLowView(onBack: () -> Unit, onRadioSettings: () -> Unit, onNodeGui: () -> 
       }
 
       item("auto") {
+        if (!com.tailscale.ipn.BuildConfig.DEBUG) return@item
         Setting.Switch(
             R.string.halow_auto_boot,
             subtitle = stringResource(R.string.halow_auto_boot_subtitle),
@@ -113,6 +114,9 @@ fun HaLowView(onBack: () -> Unit, onRadioSettings: () -> Unit, onNodeGui: () -> 
       }
 
       item("files") {
+        // The firmware is bundled, so a person has nothing to pick: these rows are for debug builds
+        // and for a build that has no firmware at all.
+        if (!com.tailscale.ipn.BuildConfig.DEBUG && ui.files.any { !it.isBcf }) return@item
         Lists.SectionDivider()
         Lists.MutedHeader(stringResource(R.string.halow_files_header))
         FileRow(stringResource(R.string.halow_firmware), ui.firmware) {

@@ -503,6 +503,14 @@
     <string name="dash_tailnet_signed_out">Signed out</string>
     <string name="dash_tailnet_off">Off</string>
     <string name="dash_tailnet_local_ok">Not needed for the local mesh</string>
+    <string name="dash_mesh_not_set_up">Not set up</string>
+    <string name="dash_mesh_joining">Joining</string>
+    <string name="dash_mesh_setup_detail">Waiting for a radio network</string>
+    <string name="dash_sum_setup">Set up your radio network</string>
+    <string name="dash_setup_detail">The dongle is ready. It needs a network to join.</string>
+    <string name="dash_setup_title">Choose your network</string>
+    <string name="dash_setup_body">Enter the network name and password, then pick the channel, bandwidth and power. The radio firmware is already built in.</string>
+    <string name="dash_setup_button">Set up</string>
     <string name="dash_banner_vpn_title">Allow the VPN</string>
     <string name="dash_banner_vpn_body">Apps like ATAK reach the mesh through a VPN on this phone. Allow it once and the mesh works with no internet at all.</string>
     <string name="dash_banner_vpn_button">Allow</string>
@@ -583,8 +591,8 @@
     <string name="halow_profile_primary_width">Primary channel width</string>
     <string name="halow_profile_primary_index">Primary 1 MHz position</string>
     <string name="halow_profile_derived">Operating class %1$d (global %2$d), %3$s MHz. Primary channel %4$d (class %5$d). BSS bandwidth code 0x%6$04x.</string>
-    <string name="halow_radio_mesh_id">Mesh ID</string>
-    <string name="halow_radio_sae_key">SAE password</string>
+    <string name="halow_radio_mesh_id">Network name (mesh ID)</string>
+    <string name="halow_radio_sae_key">Network password</string>
     <string name="halow_profile_key_help_new">Kept in encrypted storage on this phone.</string>
     <string name="halow_profile_key_help_keep">Leave blank to keep the saved password.</string>
     <string name="halow_radio_forwarding">802.11s forwarding</string>
@@ -593,6 +601,7 @@
     <string name="halow_radio_beacon">Beacon interval (TU)</string>
     <string name="halow_radio_rssi">Mesh RSSI threshold (dBm, 0 = off)</string>
     <string name="halow_profile_tx">TX power (dBm, blank = default)</string>
+    <string name="halow_profile_tx_help">How hard the radio transmits. More power reaches further and uses more battery; the country\'s limit still applies.</string>
     <string name="halow_profile_max_links">Max peer links</string>
     <string name="halow_profile_mbca">Beacon collision avoidance (MBCA)</string>
     <string name="halow_profile_dyn_peering">Dynamic peering</string>

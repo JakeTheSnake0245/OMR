@@ -8,13 +8,49 @@ import android.provider.OpenableColumns
 import java.io.File
 
 /**
- * App-private storage for the user's firmware and BCF files. Nothing is bundled with the app:
- * Morse's firmware licence only permits redistributing it "complete, unmodified" with the SLA, so
- * the user supplies the files (Storage Access Framework picker, or `adb push` into this directory).
+ * App-private storage for the radio's firmware and BCF files.
+ *
+ * Nothing is committed to the repository: Morse's firmware licence only permits redistributing it
+ * "complete, unmodified" with the SLA. A build made on a machine that has the files in
+ * `android/radio-assets/radio/` (git-ignored, see build.gradle.kts) carries them inside the APK and
+ * [seedBundled] copies them in on first run, so the person never imports anything. A build without
+ * them still works: the files can be imported with the Storage Access Framework picker, or pushed
+ * into this directory on a debug build.
  */
-class FirmwareStore(context: Context) {
+class FirmwareStore(private val context: Context) {
   val dir: File = File(context.filesDir, "firmware").also { it.mkdirs() }
   private val prefs = context.getSharedPreferences("halow", Context.MODE_PRIVATE)
+
+  init {
+    seedBundled()
+  }
+
+  /**
+   * Copies the files bundled in the app (assets/radio) that are not in [dir] yet. A file with the
+   * same name that was imported by hand is left alone; a copy that fails half way is removed.
+   */
+  private fun seedBundled() {
+    val names =
+        runCatching { context.assets.list("radio") }.getOrNull().orEmpty().filter {
+          it.endsWith(".bin")
+        }
+    for (name in names) {
+      val out = File(dir, name)
+      if (out.isFile && out.length() > 0) continue
+      runCatching {
+            context.assets.open("radio/$name").use { input ->
+              out.outputStream().use { o -> input.copyTo(o) }
+            }
+          }
+          .onFailure { out.delete() }
+    }
+  }
+
+  /** True when this build carries firmware inside it (so the person has nothing to import). */
+  fun hasBundled(): Boolean =
+      runCatching { context.assets.list("radio") }.getOrNull().orEmpty().any {
+        it.endsWith(".bin")
+      }
 
   fun files(): List<File> =
       dir.listFiles { f -> f.isFile && f.name.endsWith(".bin") }?.sortedBy { it.name }
@@ -36,9 +72,13 @@ class FirmwareStore(context: Context) {
     get() = prefs.getString("country", "US") ?: "US"
     set(v) = prefs.edit().putString("country", v.uppercase().take(2)).apply()
 
-  /** The selected firmware, else the first `mm8108*-flm-*.bin` found (P1 targets FullMAC). */
+  /**
+   * The selected firmware, else the softMAC image a mesh needs (`mm8108*-rl.bin`), else a FullMAC
+   * one (`-flm-`), which can boot the radio but not run the mesh.
+   */
   fun firmwareFile(): File? =
       firmwareName?.let { File(dir, it).takeIf(File::isFile) }
+          ?: files().firstOrNull { it.name.startsWith("mm8108") && "-flm" !in it.name }
           ?: files().firstOrNull { it.name.startsWith("mm8108") && "-flm" in it.name }
 
   /** The selected BCF, else the only `bcf_*.bin` present. */
