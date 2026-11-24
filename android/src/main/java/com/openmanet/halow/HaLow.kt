@@ -696,10 +696,12 @@ object HaLow {
       opLock.withLock {
         if (s != null && session !== s) return@withLock
         HaLowLog.line("radio: $why")
-        if (s != null) resetUsb(s)
+        // Decide "unplugged or not" before the reset: a reset can take the device off the bus for a moment.
+        val stillListed = findDongle() != null
+        if (stillListed && s != null) resetUsb(s)
         closeSession()
         MeshController.onRadioLost()
-        if (findDongle() == null) { // really gone: the detach receiver and the next plug-in take over
+        if (!stillListed) { // really gone: the detach receiver and the next plug-in take over
           recovering = false
           setStatus(Phase.NO_DEVICE, "Dongle unplugged", "Plug it back in to reconnect.")
           return@withLock
@@ -731,6 +733,7 @@ object HaLow {
     recoveryJob =
         scope.launch {
           delay(wait)
+          if (_ui.value.phase == Phase.RUNNING) return@launch // another path brought it back: leave it alone
           // After a failed chip read the old session is still open: reset the USB device before trying again.
           session?.let { resetUsb(it) }
           // A dongle that glitched is often off the bus for a moment while it re-enumerates (and Android tells a
