@@ -236,7 +236,11 @@ func (p *pipeStack) relayPublishedUDP(uc *gonet.UDPConn, port uint16) {
 		if !ok {
 			continue
 		}
-		peer := netip.AddrPortFrom(netip.AddrFrom4([4]byte(ua.IP.To4())), uint16(ua.Port))
+		ip4 := ua.IP.To4()
+		if ip4 == nil { // the pipe stack is IPv4 only; never let an odd address panic a goroutine in the app
+			continue
+		}
+		peer := netip.AddrPortFrom(netip.AddrFrom4([4]byte(ip4)), uint16(ua.Port))
 
 		mu.Lock()
 		s := sessions[peer]
