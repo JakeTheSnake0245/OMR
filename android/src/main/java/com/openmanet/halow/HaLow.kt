@@ -35,6 +35,7 @@ import com.openmanet.halow.core.net.Cot
 import com.openmanet.halow.core.profile.MeshProfile
 import com.openmanet.halow.core.s1g.getCapabilities
 import com.openmanet.halow.core.usb.MorseUsbException
+import com.openmanet.halow.core.usb.RadioRecovery
 import com.openmanet.halow.core.usb.UsbPermissionPolicy
 import com.openmanet.halow.core.usb.UsbPermissionPolicy.Trigger
 import com.openmanet.halow.core.yaps.SkbChan
@@ -143,6 +144,9 @@ object HaLow {
   private const val PRODUCT_ID = 0x8100
   private const val HEALTH_INTERVAL_MS = 30_000L // watchdog_interval_secs default, watchdog.c:30
 
+  /** How long a restart waits for a dongle that dropped off the USB bus to come back. */
+  private const val REAPPEAR_MS = 120_000L
+
   // An exception that escapes a background task (the usual one: the USB layer's "device detached"
   // when the dongle is pulled mid-transfer) must not take the whole app down; the unplug itself is
   // handled by the detach receiver.
@@ -174,6 +178,11 @@ object HaLow {
   private var monitors = emptyList<Job>()
   private val permission = UsbPermissionPolicy()
 
+  // Recovery of a radio that stopped answering while Android still lists the dongle (see RadioRecovery).
+  private val recovery = RadioRecovery()
+  private var recoveryJob: Job? = null
+  @Volatile private var recovering = false
+
   private val receiver =
       object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
@@ -201,6 +210,12 @@ object HaLow {
               val dev = intent.usbDevice() ?: return
               HaLowLog.line("DETACHED ${dev.deviceName}")
               permission.onDeviceGone()
+              // While a restart is under way a detach is part of it (the dongle re-enumerates); otherwise it is an
+              // unplug and the next plug-in starts clean.
+              if (!recovering) {
+                recoveryJob?.cancel()
+                recovery.reset()
+              }
               if (session?.device?.deviceName == dev.deviceName) {
                 closeSession()
                 setStatus(Phase.NO_DEVICE, "Dongle unplugged", "Plug it back in to reconnect.")
@@ -238,6 +253,7 @@ object HaLow {
     HaLowLog.line("HaLow: firmware dir ${store.dir.absolutePath}")
     // A dongle that was already plugged in when the app started.
     findDongle()?.let { probe(it, Trigger.STARTUP) }
+    watchUsb()
   }
 
   /** From MainActivity.onCreate/onNewIntent. Returns true if the intent was a HaLow USB event. */
@@ -651,6 +667,7 @@ object HaLow {
             result.info?.let { HaLowLog.lines(UsbDescriptors.report(it, result.rawDescriptors)) }
             HaLowLog.line("OPEN FAILED: ${result.message}")
             setStatus(Phase.FAILED, "Couldn't open the dongle", result.message)
+            recovering = true // a wedged dongle can come back; try again with growing pauses (recoverLater)
           }
           is DongleSession.OpenResult.Opened -> {
             session = result.session
@@ -659,6 +676,101 @@ object HaLow {
             _ui.update { it.copy(usbIds = ids) }
             readChipAndMaybeBoot(result.session)
           }
+        }
+      }
+      // Still not running after an attempt to bring it back: try again later (or give up, see recoverLater).
+      if (recovering && _ui.value.phase != Phase.RUNNING && _ui.value.phase != Phase.PERMISSION) recoverLater()
+    }
+  }
+
+  /**
+   * The radio stopped answering although Android still lists the dongle (the driver decided the device
+   * vanished after a run of failing transfers, the interrupt endpoint died, or the firmware halted).
+   * Nothing tells us about it through a detach broadcast, so without this the mesh stayed dead until the
+   * dongle was replugged. Close the dead session, stop the mesh cleanly (it starts again by itself, see
+   * AutoStart), and open the dongle and boot the firmware again after a pause that grows.
+   * [s] is the session the fault was seen on; if it is no longer the current one, someone got there first.
+   */
+  private fun radioFault(s: DongleSession?, why: String) {
+    scope.launch {
+      opLock.withLock {
+        if (s != null && session !== s) return@withLock
+        HaLowLog.line("radio: $why")
+        if (s != null) resetUsb(s)
+        closeSession()
+        MeshController.onRadioLost()
+        if (findDongle() == null) { // really gone: the detach receiver and the next plug-in take over
+          recovering = false
+          setStatus(Phase.NO_DEVICE, "Dongle unplugged", "Plug it back in to reconnect.")
+          return@withLock
+        }
+        recovering = true
+        setStatus(Phase.FAILED, "The radio stopped answering", "Restarting it…")
+        recoverLater()
+      }
+    }
+  }
+
+  /** Resets the USB device behind [s] (see DongleSession.resetBus) and gives it a moment to come back. */
+  private suspend fun resetUsb(s: DongleSession) {
+    val err = withContext(Dispatchers.IO) { s.resetBus() }
+    HaLowLog.line(if (err == null) "radio: USB device reset" else "radio: USB reset not possible ($err)")
+    if (err == null) delay(1_500)
+  }
+
+  private fun recoverLater() {
+    recoveryJob?.cancel()
+    val wait = recovery.nextDelayMs()
+    if (wait == null) {
+      recovering = false
+      HaLowLog.line("radio: still not answering after ${recovery.attempts} restarts; giving up until it is replugged")
+      setStatus(Phase.FAILED, "The radio will not restart", "Unplug the dongle and plug it back in.")
+      return
+    }
+    HaLowLog.line("radio: restarting it in ${wait / 1000} s (attempt ${recovery.attempts})")
+    recoveryJob =
+        scope.launch {
+          delay(wait)
+          // After a failed chip read the old session is still open: reset the USB device before trying again.
+          session?.let { resetUsb(it) }
+          // A dongle that glitched is often off the bus for a moment while it re-enumerates (and Android tells a
+          // background app nothing when it comes back): give it a while to reappear.
+          var d = findDongle()
+          var waited = 0L
+          while (d == null && waited < REAPPEAR_MS) {
+            delay(2_000)
+            waited += 2_000
+            d = findDongle()
+          }
+          if (d == null) {
+            recovering = false
+            HaLowLog.line("radio: the dongle is not on the USB bus; plug it in to start the radio")
+            setStatus(Phase.NO_DEVICE, "No HaLow dongle", "It dropped off the USB bus; it starts again when it is back.")
+            return@launch
+          }
+          // A session can still be open after a failed chip read; only a running radio means it is already back.
+          if (_ui.value.phase == Phase.RUNNING) return@launch
+          probe(d, Trigger.RECOVERY)
+        }
+  }
+
+  /**
+   * Opens a dongle that is plugged in, has our USB permission and has no session: one that came back by itself after
+   * dropping off the bus while the app was in the background. Android delivers a re-attach only to an activity, so
+   * without this the radio stayed off until the app was opened. Cheap: one look at the USB list every few seconds.
+   */
+  private fun watchUsb() {
+    scope.launch {
+      while (isActive) {
+        delay(3_000)
+        if (recovering || session != null) continue // a restart is already being handled, or it is running
+        // Only when we believe the dongle is absent: a restart that gave up (FAILED) waits for a replug instead of
+        // being retried every few seconds.
+        if (_ui.value.phase != Phase.NO_DEVICE) continue
+        val d = findDongle() ?: continue
+        if (usb.hasPermission(d)) {
+          HaLowLog.line("radio: the dongle is back on the bus; starting the radio")
+          probe(d, Trigger.RECOVERY)
         }
       }
     }
@@ -681,6 +793,7 @@ object HaLow {
     } catch (e: Exception) {
       HaLowLog.line("chip ID read FAILED: ${e.message}")
       setStatus(Phase.FAILED, "Chip ID read failed", e.message)
+      recovering = true // the chip is not answering over USB (seen after a drop); try again later
     }
   }
 
@@ -722,11 +835,13 @@ object HaLow {
         halted = true
         HaLowLog.line("!!! FIRMWARE HALT notification from chip")
         setStatus(Phase.FAILED, "Firmware halted", "The chip raised its stop notification.")
+        radioFault(s, "the firmware halted")
       }
       withContext(Dispatchers.IO) { s.hw.enableStopNotifications(true) }
       s.startInterrupts({ HaLowLog.line(it) }) { msg ->
         HaLowLog.line("INTERRUPT ENDPOINT FATAL: $msg")
         setStatus(Phase.FAILED, "Interrupt endpoint failed", msg)
+        radioFault(s, "the interrupt endpoint failed: $msg")
       }
       HaLowLog.line("interrupt endpoint 0x%02X armed".format(s.endpoints.int.address))
       // First real host <-> firmware exchange over YAPS: ask the firmware for its version, then a
@@ -756,9 +871,11 @@ object HaLow {
       startMonitors(s)
     } catch (_: MorseUsbException.Detached) {
       HaLowLog.line("boot aborted: device detached")
+      recovering = true // if the dongle is still listed it is a fault, not an unplug (see radioFault)
     } catch (e: Exception) {
       HaLowLog.line("BOOT FAILED: ${e.message}")
       setStatus(Phase.FAILED, "Boot failed", e.message)
+      recovering = true
     } finally {
       trace.on = if (_ui.value.phase == Phase.RUNNING) false else priorTrace
       publishConfig()
@@ -845,6 +962,17 @@ object HaLow {
       while (isActive) {
         delay(1000)
         ticks++
+        // The driver decided the device vanished (a run of failing transfers) but Android never said so.
+        if (!s.bus.isAttached) {
+          radioFault(s, "the radio stopped answering over USB")
+          return@launch
+        }
+        // A restarted radio that has stayed up this long is healthy: the next fault starts the waits over.
+        if (recovering && recovery.isStable(ticks * 1000L)) {
+          recovering = false
+          recovery.reset()
+          HaLowLog.line("radio: restarted and stable")
+        }
         val st = stats(s)
         _ui.update { it.copy(stats = st) }
         if (ticks % 60 == 0) HaLowLog.line("stability: ${st.summary()}")

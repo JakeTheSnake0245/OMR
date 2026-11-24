@@ -200,16 +200,36 @@ class BatmanTest {
     }
 
     @Test
-    fun `with no gateway known the first request is held for a moment, then broadcast`() {
+    fun `a request made before any gateway is known is kept and broadcast once the wait is over`() {
         val r = rig()
         r.now[0] = 100
-        assertTrue(!r.node.sendEthernet(dhcpDiscover()), "held: the gateway's announcement may be on its way")
-        assertEquals(0, r.radio.ofType(Bat.BCAST).size)
+        assertTrue(r.node.sendEthernet(dhcpDiscover()), "accepted: the gateway's announcement may be on its way")
+        assertEquals(0, r.radio.ofType(Bat.BCAST).size, "not broadcast yet: the nearest DHCP server may have no uplink")
 
-        r.now[0] = BatmanNode.GW_WAIT_MS + 500 // the host stack retries after a few seconds
-        r.radio.sent.clear()
-        assertTrue(r.node.sendEthernet(dhcpDiscover()))
+        r.now[0] = BatmanNode.GW_WAIT_MS - 1; r.node.tick()
+        assertEquals(0, r.radio.ofType(Bat.BCAST).size)
+        r.now[0] = BatmanNode.GW_WAIT_MS + 1; r.node.tick()
         assertEquals(1, r.radio.ofType(Bat.BCAST).size, "a mesh with no gateway still gets a lease, from whoever answers")
+        r.now[0] += 100; r.node.tick() // (a group frame is sent twice, 30 ms apart; that second copy is not a second request)
+        assertEquals(1L, r.node.counters["bcast.tx"]?.get(), "and the request was broadcast once")
+    }
+
+    // The race seen on the S21: the request is made as soon as the mesh is up, the gateway's first announcement
+    // arrives five seconds later, and a broadcast in between was answered by a node with no uplink.
+    @Test
+    fun `a request made just before the gateway announces itself goes to the gateway, not to everybody`() {
+        val r = rig()
+        r.now[0] = 300
+        assertTrue(r.node.sendEthernet(dhcpDiscover()))
+        r.now[0] = 5_400
+        r.hear(hd01, 100) // the gateway's first OGM, after its ELP
+        r.node.tick()
+        assertEquals(0, r.radio.ofType(Bat.BCAST).size, "nothing was broadcast")
+        val uni = r.radio.ofType(Bat.UNICAST).single().second
+        assertContentEquals(hd01, Bat.mac(uni, 4))
+        assertContentEquals(dhcpDiscover(), uni.copyOfRange(Bat.UNICAST_HLEN, uni.size))
+        r.now[0] += 100; r.node.tick()
+        assertEquals(1, r.radio.ofType(Bat.UNICAST).size, "and it is sent once")
     }
 
     @Test

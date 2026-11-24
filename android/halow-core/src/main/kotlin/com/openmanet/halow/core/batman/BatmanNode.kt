@@ -95,6 +95,7 @@ class BatmanNode(
     private var nextPurge = 0L
     private var started = false
     private var startMs = 0L
+    private var pendingDhcp: ByteArray? = null
     private val repeats = ArrayDeque<Pair<Long, ByteArray>>()
 
     init {
@@ -132,6 +133,20 @@ class BatmanNode(
         if (now >= nextPurge) {
             purge(now)
             nextPurge = now + 1000
+        }
+        releasePendingDhcp(now)
+    }
+
+    /** A DHCP request held at start-up goes to the gateway once one is known, or out as a broadcast when the wait ends. */
+    private fun releasePendingDhcp(now: Long) {
+        val f = pendingDhcp ?: return
+        val gw = selectedGateway()
+        if (gw != null && sendTo(gw.mac, Bat.unicastPacket(Bat.TTL, gw.ttvn, gw.mac, f))) {
+            pendingDhcp = null
+            count("dhcp.gw.tx")
+        } else if (now - startMs >= GW_WAIT_MS) {
+            pendingDhcp = null
+            sendFrame(f)
         }
     }
 
@@ -408,12 +423,20 @@ class BatmanNode(
                 }
                 // no route to it at the moment: broadcast like a node that knows no gateway
             } else if (nowMs() - startMs < GW_WAIT_MS) {
-                // Just started: the gateway's first announcement may still be on its way, and a broadcast now would
-                // be answered by whichever DHCP server is nearest. The caller retries in a few seconds.
+                // Just started: the gateway's first announcement is usually a few seconds away (an OGM is only
+                // accepted after the neighbour's ELP), and a broadcast now would be answered by whichever DHCP
+                // server is nearest, which may be a node with no uplink. Keep the request and send it as soon as a
+                // gateway is known, or as a broadcast once the wait is over (see tick).
+                pendingDhcp = frame.copyOf()
                 count("dhcp.gw.wait")
-                return false
+                return true
             }
         }
+        return sendFrame(frame)
+    }
+
+    /** What [sendEthernet] does with a frame once the gateway question is settled. */
+    private fun sendFrame(frame: ByteArray): Boolean {
         val dst = frame.copyOfRange(0, 6)
         if ((dst[0].toInt() and 1) != 0) {
             val pkt = Bat.bcastPacket(Bat.TTL, bcastSeqno++ and 0xFFFFFFFFL, ownMac, frame)
@@ -483,8 +506,12 @@ class BatmanNode(
         /** A gateway announcement counts for this long (OGMs come every second). */
         const val GW_STALE_MS = 30_000L
 
-        /** Right after the node starts, DHCP waits this long for a gateway to announce itself before it broadcasts. */
-        const val GW_WAIT_MS = 2_500L
+        /**
+         * Right after the node starts, a DHCP request waits at most this long for a gateway to announce itself
+         * (it is sent to the gateway the moment one does) before it is broadcast. Seen on the air: the first
+         * announcement arrives 5 to 7 s after start.
+         */
+        const val GW_WAIT_MS = 8_000L
         const val BCAST_REPEAT_MS = 30L
         const val ELP_MAX_AGE = 64
         const val OGM_MAX_AGE = 64

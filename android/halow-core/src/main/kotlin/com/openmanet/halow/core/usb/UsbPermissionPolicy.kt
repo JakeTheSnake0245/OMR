@@ -27,6 +27,9 @@ class UsbPermissionPolicy(
 
         /** The user tapped Probe. */
         USER,
+
+        /** The radio stopped answering while the dongle is still listed; the app is opening it again (see [RadioRecovery]). */
+        RECOVERY,
     }
 
     private var lastRequestMs: Long? = null

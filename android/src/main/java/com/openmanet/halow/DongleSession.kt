@@ -15,6 +15,7 @@ import com.openmanet.halow.core.usb.MorseBus
 import com.openmanet.halow.core.usb.UsbDeviceInfo
 import com.openmanet.halow.core.usb.UsbInterfaceInfo
 import com.openmanet.halow.core.usb.UsbTrace
+import libtailscale.Libtailscale
 
 /**
  * An open, claimed connection to one dongle. Mirrors morse_usb_probe() (usb.c:804-930): detect
@@ -57,6 +58,18 @@ private constructor(
     reader?.stop()
     reader = null
   }
+
+  /**
+   * USBDEVFS_RESET on the dongle's descriptor (the kernel resets the device, as if it were unplugged and plugged
+   * back in). A dongle that stopped answering over USB often answers again afterwards. Null on success, else the
+   * error; callers carry on either way.
+   */
+  fun resetBus(): String? =
+      try {
+        Libtailscale.usbReset(connection.fileDescriptor).ifEmpty { null }
+      } catch (e: Throwable) {
+        e.toString()
+      }
 
   override fun close() {
     // Order matters: stop new bus ops first, then the IRQ pump, then release the interface and the
