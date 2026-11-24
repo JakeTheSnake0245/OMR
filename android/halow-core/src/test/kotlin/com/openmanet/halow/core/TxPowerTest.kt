@@ -24,8 +24,17 @@ class TxPowerTest {
         assertEquals(24, TxPower.limitDbm("CA", 1, null))
         assertEquals(24, TxPower.limitDbm("US", 2, 24.0)) // what the firmware said for ch46 at 2 MHz
         assertEquals(21, TxPower.limitDbm("US", 2, 21.5)) // a channel the firmware limits further: whole dBm, rounded down
-        assertEquals(24, TxPower.limitDbm("US", 2, 27.0)) // never above what the module can do
         assertEquals(24, TxPower.limitDbm("US", 2, 0.0)) // a nonsense answer is ignored
+    }
+
+    @Test
+    fun `a calibration file that allows more lifts the list, up to the chip's rating and no further`() {
+        assertEquals(25, TxPower.limitDbm("US", 2, 25.5)) // the firmware's word wins over the assumed 24
+        assertEquals(26, TxPower.limitDbm("US", 1, 26.0))
+        assertEquals(26, TxPower.limitDbm("US", 2, 27.0)) // never above what the chip is rated for
+        assertEquals(26, TxPower.CHIP_MAX_DBM)
+        assertEquals(listOf(25, 24, 21, 18, 15, 12, 9, 6), TxPower.levels(26).map { it.dbm })
+        assertEquals(listOf(24, 21, 18, 15, 12, 9, 6), TxPower.levels(25).map { it.dbm })
     }
 
     @Test
@@ -33,7 +42,7 @@ class TxPowerTest {
         assertEquals(14, TxPower.limitDbm("DE", 2, null))
         assertEquals(14, TxPower.limitDbm("JP", 1, null))
         assertEquals(20, TxPower.limitDbm("JP", 1, 20.4)) // the firmware's word lifts it
-        assertEquals(24, TxPower.limitDbm("AU", 2, 30.0)) // ... but never past the module
+        assertEquals(26, TxPower.limitDbm("AU", 2, 30.0)) // ... but never past the chip's rating
     }
 
     @Test

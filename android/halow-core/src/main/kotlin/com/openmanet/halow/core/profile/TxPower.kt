@@ -42,8 +42,20 @@ object TxPower {
         LOWEST,
     }
 
-    /** What the MM8108 module can transmit at best, by operating bandwidth. */
+    /**
+     * What the dongle's own calibration file allows at best, by operating bandwidth: the file the dongle boots with
+     * (bcf_boardtype_0807.bin, byte for byte Morse's module file bcf_mf15457.bin) holds a ceiling of 99 quarter-dBm,
+     * 24.75 dBm, and the firmware reports 24.0 dBm on US channel 46 at 2 MHz; its US rules back 4 and 8 MHz off to
+     * about 19 to 21.5 dBm. This is what is assumed until the firmware has said otherwise (see [limitDbm]).
+     */
     fun moduleMaxDbm(bwMhz: Int): Int = if (bwMhz <= 2) 24 else 22
+
+    /**
+     * The chip's own rating: 26 dBm (MM8108 product brief and data sheet). Nothing above it is ever offered; a
+     * different calibration file for the same hardware can lift the ceiling up to here, and the list then follows what
+     * the firmware reports.
+     */
+    const val CHIP_MAX_DBM = 26
 
     /** Countries where the regulatory limit is far above the module's own, so the module is what limits. */
     private val FULL_POWER = setOf("US", "CA")
@@ -51,17 +63,21 @@ object TxPower {
     /** Used for any other country until the radio itself has reported what it allows there. */
     const val UNKNOWN_COUNTRY_LIMIT_DBM = 14
 
-    /** The levels offered below the maximum, in dBm. Each step of 3 dB doubles or halves the power. */
-    private val STEPS = listOf(21, 18, 15, 12, 9, 6)
+    /**
+     * The levels offered below the maximum, in dBm: the two just under a 26 dBm ceiling (only shown if a calibration file
+     * ever allows that much), then steps of 3 dB, each of which doubles or halves the power.
+     */
+    private val STEPS = listOf(25, 24, 21, 18, 15, 12, 9, 6)
 
     /**
      * The most this radio transmits for [country] at operating bandwidth [bwMhz], in whole dBm. [learned] is what the
-     * firmware answered when it last set a channel for this country and bandwidth, if it ever did (it is the radio's
-     * own word and wins, but never above what the module can do).
+     * firmware answered when it last set a channel for this country and bandwidth, if it ever did: the radio's own
+     * word, which wins, up to the chip's rating ([CHIP_MAX_DBM]). Without it, the dongle's calibration file is assumed
+     * ([moduleMaxDbm]) in the US and Canada, and a cautious figure elsewhere.
      */
     fun limitDbm(country: String, bwMhz: Int, learned: Double?): Int {
+        if (learned != null && learned > 0) return minOf(floor(learned).toInt(), CHIP_MAX_DBM)
         val module = moduleMaxDbm(bwMhz)
-        if (learned != null && learned > 0) return minOf(floor(learned).toInt(), module)
         return if (country.uppercase() in FULL_POWER) module else minOf(UNKNOWN_COUNTRY_LIMIT_DBM, module)
     }
 
