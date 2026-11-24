@@ -8,6 +8,8 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.os.Build
 import android.os.PersistableBundle
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -41,6 +43,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
+import com.openmanet.halow.HaLow
 import com.openmanet.halow.HaLowProfiles
 import com.openmanet.halow.MeshController
 import com.openmanet.halow.TxPowerStore
@@ -167,6 +170,7 @@ fun HaLowRadioView(onBack: () -> Unit) {
           }
         }
       }
+      item("calibration") { CalibrationSection() }
     }
   }
 
@@ -180,6 +184,122 @@ fun HaLowRadioView(onBack: () -> Unit) {
     )
   }
   exporting?.let { ExportDialog(it, onDismiss = { exporting = null }) }
+}
+
+/**
+ * The radio's calibration file: which one is in use, what it allows, and how to load a vendor's file made for
+ * this exact board (checked first, with a before and after) or go back to the bundled one. The file is what fixes the
+ * most power the board may transmit; see HaLow.calibration.
+ */
+@Composable
+private fun CalibrationSection() {
+  val context = LocalContext.current
+  val radio by HaLow.ui.collectAsState()
+  var refresh by remember { mutableStateOf(0) }
+  val cal = remember(radio.boot, refresh) { HaLow.calibration() }
+  var preview by remember { mutableStateOf<HaLow.CalibrationPreview?>(null) }
+  var error by remember { mutableStateOf<String?>(null) }
+  var saved by remember { mutableStateOf(false) }
+  val picker =
+      rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) {
+          HaLow.previewCalibration(context, uri)
+              .fold(
+                  onSuccess = {
+                    preview = it
+                    error = null
+                  },
+                  onFailure = { error = it.message },
+              )
+        }
+      }
+
+  Lists.SectionDivider()
+  Lists.MutedHeader(stringResource(R.string.halow_cal_header))
+  if (cal == null) {
+    SubtleText(stringResource(R.string.halow_cal_unknown))
+  } else {
+    SubtleText(
+        stringResource(
+            R.string.halow_cal_current,
+            cal.name,
+            cal.maxTxDbm?.let { "%.2f".format(it) } ?: "?",
+            stringResource(
+                if (cal.custom) R.string.halow_cal_custom else R.string.halow_cal_bundled
+            ),
+        )
+    )
+  }
+  SubtleText(stringResource(R.string.halow_cal_help))
+  error?.let { ErrorText(it) }
+  ButtonRow {
+    OutlinedButton(onClick = { picker.launch(arrayOf("*/*")) }, enabled = cal != null) {
+      Text(stringResource(R.string.halow_cal_use))
+    }
+    if (cal?.custom == true) {
+      OutlinedButton(
+          onClick = {
+            val e = HaLow.restoreBundledCalibration()
+            error = e
+            if (e == null) {
+              saved = true
+              refresh++
+            }
+          }
+      ) {
+        Text(stringResource(R.string.halow_cal_restore))
+      }
+    }
+  }
+  if (saved) {
+    SubtleText(stringResource(R.string.halow_cal_saved))
+    ButtonRow {
+      Button(
+          onClick = {
+            saved = false
+            MeshController.stop()
+            HaLow.bootNow()
+          }
+      ) {
+        Text(stringResource(R.string.halow_cal_restart))
+      }
+    }
+  }
+  preview?.let { p ->
+    AlertDialog(
+        onDismissRequest = { preview = null },
+        title = { Text(stringResource(R.string.halow_cal_confirm_title)) },
+        text = {
+          Text(
+              stringResource(
+                  R.string.halow_cal_confirm_body,
+                  p.fileName,
+                  "%.2f".format(p.maxTxDbm),
+                  p.maxTx4MhzDbm?.let { "%.2f".format(it) } ?: "?",
+                  p.currentMaxTxDbm?.let { "%.2f dBm".format(it) } ?: "?",
+              )
+          )
+        },
+        confirmButton = {
+          TextButton(
+              onClick = {
+                val e = HaLow.applyCalibration(p)
+                error = e
+                preview = null
+                if (e == null) {
+                  saved = true
+                  refresh++
+                }
+              }
+          ) {
+            Text(stringResource(R.string.halow_cal_confirm_yes))
+          }
+        },
+        dismissButton = {
+          TextButton(onClick = { preview = null }) { Text(stringResource(R.string.cancel)) }
+        },
+    )
+  }
 }
 
 /**

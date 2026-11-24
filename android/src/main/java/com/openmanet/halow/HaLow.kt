@@ -910,6 +910,7 @@ object HaLow {
       HaLowLog.line("BCF ${it.name}: ${bcf?.size} bytes, crc32 0x%08x".format(bcf?.crc32 ?: 0))
     }
     bootBcfName = bcfFile?.name
+    wantedBcfName = wanted
     return s.hw.boot(fw, bcf).also {
       bootedFirmwareName = fwFile.name
       bootedCountry = store.country
@@ -917,6 +918,87 @@ object HaLow {
   }
 
   @Volatile private var bootBcfName: String? = null
+
+  /** The calibration file name the OTP board type asks for (the one a replacement must be saved as to be used). */
+  @Volatile private var wantedBcfName: String? = null
+
+  // --- the radio's calibration file ---------------------------------------------------------------------------------
+  //
+  // The board's calibration file (BCF) is what fixes the most power the radio will transmit: the dongle's has a ceiling
+  // of 24.75 dBm (the same file as Morse's MF15457 module). A vendor's file made for this exact board is how that
+  // ceiling is changed; software cannot raise it. The app picks the file by the board type, so a replacement is saved
+  // under that name, and checked first.
+
+  /** The calibration file the radio uses and what it allows (from the file itself). */
+  class Calibration(
+      val name: String,
+      val sizeBytes: Int,
+      /** The ceiling written in the file, dBm; null if it has none (or could not be read). */
+      val maxTxDbm: Double?,
+      /** Not the file bundled in the app: somebody replaced it. */
+      val custom: Boolean,
+  )
+
+  /** A file the person picked, checked and not yet in use. */
+  class CalibrationPreview(
+      val fileName: String,
+      val bytes: ByteArray,
+      val maxTxDbm: Double,
+      /** What it allows at 4 MHz (the rules back wider channels off), if the file says. */
+      val maxTx4MhzDbm: Double?,
+      val currentMaxTxDbm: Double?,
+  )
+
+  /** The calibration file in use, once the radio has been started at least once; null before that. */
+  fun calibration(): Calibration? {
+    if (!initialised) return null
+    val name = bootBcfName ?: wantedBcfName ?: return null
+    val file = store.bcfFor(name) ?: store.bcfFile() ?: return null
+    val max = runCatching { BcfImage.parse(file.readBytes()).describe(store.country).maxTxDbm }.getOrNull()
+    return Calibration(file.name, file.length().toInt(), max, store.isCustom(file.name))
+  }
+
+  /** Reads and checks a calibration file the person picked. Nothing is changed. */
+  fun previewCalibration(context: Context, uri: Uri): Result<CalibrationPreview> =
+      runCatching {
+        if (!initialised) error("Not ready yet.")
+        if (wantedBcfName == null) error("Start the radio once first, so the app knows which file this board needs.")
+        val bytes =
+            context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
+                ?: error("That file cannot be opened.")
+        if (bytes.size > 64 * 1024) error("That file is too large to be a calibration file.")
+        val image = try { BcfImage.parse(bytes) } catch (e: Exception) { error("That is not a calibration file (${e.message}).") }
+        val info = try { image.describe(store.country) } catch (e: Exception) { error("That is not a calibration file (${e.message}).") }
+        val max = info.maxTxDbm ?: error("That file does not say how much power the board may use.")
+        if (max < 5.0 || max > 30.0) error("That file asks for ${"%.2f".format(max)} dBm, which is not plausible; not using it.")
+        // the radio must be able to take it for the current country, exactly as it would at boot
+        try { image.select(store.country, false, 8192) } catch (e: Exception) { error("That file has nothing for ${store.country}: ${e.message}") }
+        val name = runCatching { context.contentResolver.query(uri, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c -> if (c.moveToFirst()) c.getString(0) else null } }.getOrNull() ?: "the file"
+        CalibrationPreview(name, bytes, max, info.upperBoundFor(4), calibration()?.maxTxDbm)
+      }
+
+  /** Makes a checked file the one the radio uses from its next start. Returns an error message, or null. */
+  fun applyCalibration(p: CalibrationPreview): String? {
+    val name = wantedBcfName ?: return "Start the radio once first."
+    return try {
+      store.replace(name, p.bytes)
+      HaLowLog.line("calibration: $name replaced by ${p.fileName} (${p.bytes.size} bytes, ceiling ${p.maxTxDbm} dBm); applies at the next radio start")
+      publishConfig()
+      null
+    } catch (e: Exception) {
+      "Could not save the file: ${e.message}"
+    }
+  }
+
+  /** Puts the calibration file bundled in the app back. Returns an error message, or null. */
+  fun restoreBundledCalibration(): String? {
+    val name = wantedBcfName ?: bootBcfName ?: return "Start the radio once first."
+    return if (store.restoreBundled(name)) {
+      HaLowLog.line("calibration: $name restored to the bundled file; applies at the next radio start")
+      publishConfig()
+      null
+    } else "This build has no bundled copy of $name."
+  }
 
   private fun bootInfo(r: MorseHw.BootReport) =
       BootInfo(

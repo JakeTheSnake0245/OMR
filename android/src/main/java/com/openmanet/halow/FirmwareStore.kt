@@ -46,6 +46,37 @@ class FirmwareStore(private val context: Context) {
     }
   }
 
+  /**
+   * True if the file [name] in [dir] differs from the one bundled in the app under that name, i.e. somebody replaced it
+   * (a vendor's calibration file for this board). False if it is the bundled one, or there is nothing to compare.
+   */
+  fun isCustom(name: String): Boolean =
+      runCatching {
+            val bundled = context.assets.open("radio/$name").use { it.readBytes() }
+            val have = File(dir, name).takeIf { it.isFile }?.readBytes() ?: return@runCatching false
+            !bundled.contentEquals(have)
+          }
+          .getOrDefault(false)
+
+  /** Puts [bytes] in place as the file [name] (written whole and moved, so a crash leaves the old one). */
+  fun replace(name: String, bytes: ByteArray) {
+    val tmp = File(dir, "$name.tmp")
+    tmp.writeBytes(bytes)
+    val out = File(dir, name)
+    if (!tmp.renameTo(out)) {
+      out.writeBytes(bytes)
+      tmp.delete()
+    }
+  }
+
+  /** Puts the file bundled in the app back as [name]. False if this build has no such file. */
+  fun restoreBundled(name: String): Boolean =
+      runCatching {
+            replace(name, context.assets.open("radio/$name").use { it.readBytes() })
+            true
+          }
+          .getOrDefault(false)
+
   /** True when this build carries firmware inside it (so the person has nothing to import). */
   fun hasBundled(): Boolean =
       runCatching { context.assets.list("radio") }.getOrNull().orEmpty().any {

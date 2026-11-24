@@ -12,10 +12,96 @@ class BcfException(message: String) : Exception(message)
 /** The bytes to write (config + chosen regdom, each padded to a word with 0xFF) and the regdom list. */
 class BcfSelection(val bytes: ByteArray, val regdoms: List<String>, val usedFallback: String?)
 
+/**
+ * What a calibration file allows, read from its board config and the regulatory section of one country, so a file can
+ * be checked before it is given to the radio.
+ *
+ * The format as far as it is understood (checked on the 14 files bundled with the app; not from a Morse document):
+ *  - `.board_config` is a 16 byte header (magic 0xDEADBEEF little endian, then identifiers and the length) followed by
+ *    TLVs {u8 tag, u8 length, value}. Tag 0x01 is the board's transmit power ceiling in quarter-dBm: 99 (24.75 dBm) in
+ *    `bcf_mf15457.bin` and `bcf_boardtype_0807.bin`, 119 (29.75 dBm) in the high-power M20 module's file, 83 (20.75 dBm)
+ *    in the older MF08651 file, 44 (11 dBm) in the 0x0802 board's.
+ *  - `.regdom_<CC>` holds the country's rules as TLVs: tag 0xC9 a frequency in kHz (start, then end), 0xCA the bandwidth
+ *    in MHz, 0xCB flags, and, where the rule backs the power off, 0xCC a cap in quarter-dBm (US, 4 and 8 MHz:
+ *    21.5, 21.25, 20.0 and 19.25 dBm in the 24.75 dBm files).
+ * The firmware applies the lower of the ceiling and the rule for the channel and then backs off further for the rate, so
+ * these are upper bounds, not what a link will measure.
+ */
+class BcfInfo(
+    /** The board's transmit power ceiling in dBm, or null if the board config has none. */
+    val maxTxDbm: Double?,
+    /** The caps of the chosen country's rules, each with the bandwidth of the rule it belongs to. */
+    val ruleCaps: List<RuleCap>,
+    /** The countries the file has a regulatory section for. */
+    val countries: List<String>,
+) {
+    data class RuleCap(val bwMhz: Int, val dbm: Double)
+
+    /**
+     * The most the file lets a channel of [bwMhz] transmit, in dBm: the board's ceiling, lowered to the best cap of the
+     * rules for that width if there are any (the channel may sit in a tighter sub-band).
+     */
+    fun upperBoundFor(bwMhz: Int): Double? {
+        val ceiling = maxTxDbm ?: return null
+        val caps = ruleCaps.filter { it.bwMhz == bwMhz }.map { it.dbm }
+        return if (caps.isEmpty()) ceiling else minOf(ceiling, caps.max())
+    }
+}
+
 class BcfImage private constructor(private val data: ByteArray, private val elf: ElfFile) {
 
     val size: Int get() = data.size
     val crc32: Long get() = FirmwareImage.crc32(data)
+
+    /**
+     * Reads what the file allows for [country] (falling back to the same country the radio would). Throws [BcfException] if
+     * this is not a calibration file at all: no board config, or one without the magic.
+     */
+    fun describe(country: String): BcfInfo {
+        val cfg = elf.sections.firstOrNull { it.name == ".board_config" } ?: throw BcfException("no .board_config section")
+        val cfgBytes = sectionBytes(cfg)
+        if (cfgBytes.size < 16 || cfgBytes[0] != 0xEF.toByte() || cfgBytes[1] != 0xBE.toByte() ||
+            cfgBytes[2] != 0xAD.toByte() || cfgBytes[3] != 0xDE.toByte()
+        ) throw BcfException("the board config does not start with the expected magic")
+        var maxQ: Int? = null
+        var i = 16
+        while (i + 2 <= cfgBytes.size) {
+            val tag = cfgBytes[i].toInt() and 0xFF
+            val len = cfgBytes[i + 1].toInt() and 0xFF
+            if (i + 2 + len > cfgBytes.size) break
+            if (tag == 0x01 && len == 4 && maxQ == null) maxQ = le32(cfgBytes, i + 2)
+            i += 2 + len
+        }
+
+        val countries = elf.sections.filter { it.name.startsWith(REG_PREFIX) }.map { it.name.substring(REG_PREFIX.length) }
+        val cc = country.take(2).uppercase()
+        val reg = elf.sections.firstOrNull { it.name == REG_PREFIX + cc }
+            ?: countryFallback(cc)?.let { fb -> elf.sections.firstOrNull { it.name == REG_PREFIX + fb } }
+        val caps = ArrayList<BcfInfo.RuleCap>()
+        if (reg != null) {
+            val b = sectionBytes(reg)
+            var bw = 0
+            var j = 0
+            while (j + 2 <= b.size) {
+                val tag = b[j].toInt() and 0xFF
+                val len = b[j + 1].toInt() and 0xFF
+                val known = (tag == 0xC9 && len == 4) || (tag == 0xCA && len == 1) || (tag == 0xCB && len == 4) || (tag == 0xCC && len == 2)
+                if (!known || j + 2 + len > b.size) { j++; continue } // header bytes, padding: scan on
+                if (tag == 0xCA) bw = b[j + 2].toInt() and 0xFF
+                if (tag == 0xCC) caps += BcfInfo.RuleCap(bw, ((b[j + 2].toInt() and 0xFF) or ((b[j + 3].toInt() and 0xFF) shl 8)) / 4.0)
+                j += 2 + len
+            }
+        }
+        return BcfInfo(maxQ?.let { it / 4.0 }, caps, countries)
+    }
+
+    private fun sectionBytes(s: ElfFile.Section): ByteArray {
+        if (s.offset > data.size || s.size > data.size - s.offset) throw BcfException("section ${s.name} outside file")
+        return data.copyOfRange(s.offset.toInt(), (s.offset + s.size).toInt())
+    }
+
+    private fun le32(b: ByteArray, o: Int) =
+        (b[o].toInt() and 0xFF) or ((b[o + 1].toInt() and 0xFF) shl 8) or ((b[o + 2].toInt() and 0xFF) shl 16) or ((b[o + 3].toInt() and 0xFF) shl 24)
 
     /**
      * @param country two-letter code the driver is configured with (`mors->country`).
