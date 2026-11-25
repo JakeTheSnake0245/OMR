@@ -18,6 +18,7 @@ import com.openmanet.halow.core.chip.BcfImage
 import com.openmanet.halow.core.chip.FirmwareImage
 import com.openmanet.halow.core.chip.FirmwareNames
 import com.openmanet.halow.core.chip.FirmwareVariant
+import com.openmanet.halow.core.chip.HealthTracker
 import com.openmanet.halow.core.chip.HostTable
 import com.openmanet.halow.core.chip.MorseHw
 import com.openmanet.halow.core.hostif.IfType
@@ -809,6 +810,9 @@ object HaLow {
       }
       bootLocked(s)
     }
+    // "Restart radio" on a hung dongle fails the boot (the chip reads back zeros). Without this nothing tried again
+    // and nothing reset the USB device: it stayed dead until the app was restarted. Same retry as after a probe.
+    if (recovering && _ui.value.phase != Phase.RUNNING && _ui.value.phase != Phase.PERMISSION) recoverLater()
   }
 
   /**
@@ -1064,6 +1068,7 @@ object HaLow {
       }
     }
     val health = scope.launch {
+      val verdict = HealthTracker()
       while (isActive) {
         delay(HEALTH_INTERVAL_MS)
         val msg =
@@ -1076,6 +1081,12 @@ object HaLow {
         else {
           healthFail++
           HaLowLog.line("HEALTH CHECK FAILED: $msg")
+        }
+        // A dongle can hang while its USB bridge still answers (every read comes back zero), so the driver never
+        // decides it has gone: restart the radio the same way as for a dead one (USB reset, firmware, mesh).
+        if (verdict.record(msg)) {
+          radioFault(s, "the radio failed its health check ${verdict.failuresInARow} times in a row ($msg)")
+          return@launch
         }
       }
     }
