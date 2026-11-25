@@ -39,9 +39,32 @@ object TxPowerStore {
     } catch (_: Exception) {}
   }
 
+  /** Clears the cap and the record of hangs behind it: the power starts from the profile's setting again. */
   fun clearCap(bwMhz: Int) {
     try {
-      prefs().edit().remove("cap_$bwMhz").apply()
+      prefs().edit().remove("cap_$bwMhz").remove("hangs_$bwMhz").apply()
+    } catch (_: Exception) {}
+  }
+
+  /** When (ms since the epoch) the radio hung at the power it is running at now, newest last (see PowerGuard.verdict). */
+  fun hangs(bwMhz: Int): List<Long> =
+      try {
+        prefs().getString("hangs_$bwMhz", "").orEmpty().split(',').mapNotNull { it.toLongOrNull() }
+      } catch (_: Exception) {
+        emptyList()
+      }
+
+  fun recordHang(bwMhz: Int, atMs: Long) {
+    try {
+      val kept = (hangs(bwMhz) + atMs).takeLast(8)
+      prefs().edit().putString("hangs_$bwMhz", kept.joinToString(",")).apply()
+    } catch (_: Exception) {}
+  }
+
+  /** Starts the record over (the power was lowered: the hangs at the old level say nothing about the new one). */
+  fun clearHangs(bwMhz: Int) {
+    try {
+      prefs().edit().remove("hangs_$bwMhz").apply()
     } catch (_: Exception) {}
   }
 

@@ -619,7 +619,7 @@
     <string name="halow_tx_hint_short">For a small site or the bench.</string>
     <string name="halow_tx_hint_lowest">For testing only.</string>
     <string name="halow_tx_above">Set to %1$d dBm, above what this radio does here; it transmits at %2$d dBm. Pick a level from the list.</string>
-    <string name="halow_tx_held">Held at %1$d dBm. The radio hung at a higher power, which this phone\'s USB supply could not carry, so the app lowered it by itself. Lift it if the dongle now has a better supply (plugged in directly, or in a powered hub); it steps down again if the radio hangs.</string>
+    <string name="halow_tx_held">Held at %1$d dBm. The radio hung twice at a higher power, so the app lowered it by itself (a weak USB supply is the usual cause). Lift it if the dongle now has a better supply (plugged in directly, or in a powered hub); it steps down again if the radio keeps hanging.</string>
     <string name="halow_tx_held_reset">Try full power again</string>
     <string name="halow_profile_tx_help">This radio\'s limit here is %1$d dBm (%2$d mW). A dongle at its maximum is the weaker side of a link with an HD01, which reaches 27 dBm. Higher power draws more from the USB port: if the dongle keeps dropping off USB, choose a lower level.</string>
     <string name="halow_cal_header">Radio calibration</string>

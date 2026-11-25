@@ -336,18 +336,24 @@ object MeshController {
   }
 
   /**
-   * The radio hung while the mesh was running: lower the power it is allowed by one step (see PowerGuard), kept for
-   * this phone and channel width, and start from there. Returns what was done, for the log, or null if nothing was.
-   * Called before the mesh is stopped; a radio that was not transmitting (no mesh running) says nothing about power.
+   * The radio hung while the mesh was running: record it, and if it is the second hang at this power inside six hours,
+   * lower the power it is allowed by one step (see PowerGuard), kept for this phone and channel width, and start from
+   * there. Returns what was done, for the log, or null if nothing was. Called before the mesh is stopped; a radio that
+   * was not transmitting (no mesh running) says nothing about power.
    */
   fun stepPowerDownAfterHang(): String? {
     val r = synchronized(this) { run } ?: return null
     val applied = r.appliedTxDbm ?: return null
     val bw = r.profile.opBwMhz
-    val before = TxPowerStore.cap(bw)
-    val next = PowerGuard.capAfterHang(Math.floor(applied).toInt(), before) ?: return "it hung at ${applied} dBm, the lowest it is cut to"
-    TxPowerStore.setCap(bw, next)
-    return "it hung at $applied dBm: holding it to $next dBm from now on"
+    val now = System.currentTimeMillis()
+    val v = PowerGuard.verdict(Math.floor(applied).toInt(), TxPowerStore.cap(bw), now, TxPowerStore.hangs(bw))
+    if (v.steppedDown && v.cap != null) {
+      TxPowerStore.setCap(bw, v.cap)
+      TxPowerStore.clearHangs(bw) // what happens at the new level starts a new record
+      return "it hung again at $applied dBm within 6 hours: holding it to ${v.cap} dBm from now on"
+    }
+    TxPowerStore.recordHang(bw, now)
+    return "it hung at $applied dBm; if it hangs again within 6 hours the power is lowered one step"
   }
 
   /**

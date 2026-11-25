@@ -10,10 +10,10 @@ package com.openmanet.halow.core.profile
  * only a USB reset brings it back (seen on both phones at 24 dBm, never at 18). Which level a given phone, cable and
  * hub chain can carry cannot be known in advance, and a person should not have to find out in the field.
  *
- * So the app steps down by itself. Each time the radio hangs, the level it was running at is lowered by one step of
- * the power list (24, 21, 18, 15, 12) and kept for that phone and channel width, never below [FLOOR_DBM]: a radio that
- * still hangs there has another cause, and a power cut would only cost range. The person can lift the cap again from
- * the radio settings (a better supply, a direct connection).
+ * So the app steps down by itself, but not on one hang (see [verdict]): when the radio hangs a second time at the same
+ * level inside [WINDOW_MS], that level is lowered by one step of the power list (24, 21, 18, 15, 12) and kept for that
+ * phone and channel width, never below [FLOOR_DBM]: a radio that still hangs there has another cause, and a power cut would
+ * only cost range. The person can lift the cap again from the radio settings (a better supply, a direct connection).
  */
 object PowerGuard {
     /** The lowest level the guard goes to. At or below it a hang is not put down to the supply. */
@@ -31,6 +31,25 @@ object PowerGuard {
         val running = if (cap != null) minOf(appliedDbm, cap) else appliedDbm
         if (running <= FLOOR_DBM) return null
         return LADDER.firstOrNull { it < running }?.coerceAtLeast(FLOOR_DBM)
+    }
+
+    /** How long a hang counts as evidence for the next one: two hangs at the same level inside this are a pattern. */
+    const val WINDOW_MS = 6L * 3600 * 1000
+
+    /** What to do about a hang: the cap to keep from now on, and whether this hang lowered it. */
+    class Verdict(val cap: Int?, val steppedDown: Boolean)
+
+    /**
+     * One hang is not proof of anything: a dongle can hang at idle for reasons that have nothing to do with the power it
+     * transmits at (seen on the S22 at 01:34 with the mesh quiet and Android reporting no USB event), and cutting the power
+     * for each one would walk a radio down to 12 dBm and its range with it. So the first hang at a level is only
+     * recorded, and the level is lowered when another one follows inside [WINDOW_MS]. [earlier] are the times (ms) of the
+     * hangs recorded at the current level; stepping down starts the record over at the lower one.
+     */
+    fun verdict(appliedDbm: Int, cap: Int?, nowMs: Long, earlier: List<Long>): Verdict {
+        if (earlier.none { nowMs - it in 0..WINDOW_MS }) return Verdict(cap, false)
+        val next = capAfterHang(appliedDbm, cap) ?: return Verdict(cap, false)
+        return Verdict(next, true)
     }
 
     /**

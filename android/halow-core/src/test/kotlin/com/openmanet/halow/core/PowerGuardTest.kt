@@ -38,6 +38,42 @@ class PowerGuardTest {
     }
 
     @Test
+    fun `one hang is only recorded and a second one at the same level inside the window steps down`() {
+        val h = 3_600_000L
+        val first = PowerGuard.verdict(24, null, nowMs = 10 * h, earlier = emptyList())
+        assertFalse(first.steppedDown)
+        assertNull(first.cap, "the power is left alone after a single hang")
+        val second = PowerGuard.verdict(24, null, nowMs = 13 * h, earlier = listOf(10 * h))
+        assertTrue(second.steppedDown)
+        assertEquals(21, second.cap)
+    }
+
+    @Test
+    fun `a hang long after the last one is a first hang again`() {
+        val h = 3_600_000L
+        val v = PowerGuard.verdict(24, null, nowMs = 20 * h, earlier = listOf(10 * h)) // ten hours apart
+        assertFalse(v.steppedDown)
+        assertNull(v.cap)
+    }
+
+    @Test
+    fun `repeated hangs walk down one step each time and stop at the floor`() {
+        val h = 3_600_000L
+        var cap: Int? = null
+        var power = 24
+        var t = 0L
+        val seen = ArrayList<Int>()
+        repeat(12) {
+            val earlier = if (it % 2 == 1) listOf(t - h) else emptyList() // a pair of hangs an hour apart, then a quiet spell
+            t += 2 * h
+            val v = PowerGuard.verdict(power, cap, t, earlier)
+            if (v.steppedDown) { cap = v.cap; power = v.cap!!; seen += power }
+        }
+        assertEquals(listOf(21, 18, 15, 12), seen)
+        assertNull(PowerGuard.verdict(12, 12, 100 * h, listOf(99 * h)).cap?.takeIf { it < 12 }, "never below the floor")
+    }
+
+    @Test
     fun `the cap is applied to the profile's setting`() {
         assertEquals(21, PowerGuard.setting(null, 21), "maximum becomes the cap")
         assertEquals(21, PowerGuard.setting(24, 21))
