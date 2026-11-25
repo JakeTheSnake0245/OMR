@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 package com.openmanet.halow.core.net
 
+import com.openmanet.halow.core.openmanet.NodeAddressing
+import com.openmanet.halow.core.openmanet.PeerNode
 import java.io.ByteArrayOutputStream
 
 /**
@@ -96,10 +98,15 @@ class HostStack(
     // A mesh with no DHCP server in reach (the base switched off or out of range, two phones on their own) used to
     // leave the phones without any address, so they could not even talk to each other. After SELF_ASSIGN_AFTER_MS
     // without an answer the host takes an address of its own, in a range nothing else uses, checks with ARP that nobody
-    // else holds it, and keeps asking DHCP in the background: the first lease that arrives replaces it.
+    // else holds it, and keeps asking DHCP in the background: the first lease that arrives replaces it. The address is
+    // chosen the way an OpenMANET node chooses its own (see NodeAddressing): from the MAC, stepping past the addresses
+    // and DHCP pools the other nodes have announced (neighbours, from alfred) and past any address ARP finds taken.
     private var discoveryStartMs = 0L
     private var selfProbe: SelfProbe? = null
-    private var selfAttempt = 0
+    private val refused = ArrayList<PeerNode>()
+
+    /** What the other nodes use (their addresses and DHCP pools), for the self-assigned address to keep clear of. */
+    @Volatile var neighbours: () -> List<PeerNode> = { emptyList() }
 
     private class SelfProbe(val candidate: Int, var sent: Int = 0, var nextMs: Long = 0L)
 
@@ -174,7 +181,7 @@ class HostStack(
 
     private fun unconfigure() {
         ip = 0; prefixLength = 0; gateway = 0; dns = 0
-        selfAssigned = false; selfProbe = null
+        selfAssigned = false; selfProbe = null; refused.clear()
     }
 
     /** Joins a multicast group: frames for it are delivered, and (once we have an address) IGMP announces it. */
@@ -251,7 +258,7 @@ class HostStack(
         val p = selfProbe
         if (p == null) {
             if (now - discoveryStartMs >= SELF_ASSIGN_AFTER_MS) {
-                val candidate = selfAddress(mac, selfAttempt)
+                val candidate = selfAddress(mac, neighbours() + refused)
                 log("host: no DHCP answer in ${SELF_ASSIGN_AFTER_MS / 1000} s; checking ${Inet.ipString(candidate)} for a self-assigned address")
                 selfProbe = SelfProbe(candidate, nextMs = now)
             }
@@ -273,8 +280,8 @@ class HostStack(
         if (senderMac.contentEquals(mac)) return // our own frame flooded back
         val claimed = senderIp == p.candidate || (op == 1 && senderIp == 0 && targetIp == p.candidate)
         if (!claimed) return
-        selfAttempt++
-        val next = selfAddress(mac, selfAttempt)
+        refused += PeerNode("", ip = Inet.ipString(p.candidate))
+        val next = selfAddress(mac, neighbours() + refused)
         log("host: ${Inet.ipString(p.candidate)} is taken; trying ${Inet.ipString(next)}")
         selfProbe = SelfProbe(next, nextMs = nowMs())
     }
@@ -649,20 +656,12 @@ class HostStack(
         private const val SELF_PROBE_GAP_MS = 500L
 
         /**
-         * The address a host gives itself, from its MAC: 10.41.128.0 to 10.41.191.255, a range the base's DHCP pool
-         * (10.41.0.x) and the nodes' own addresses (10.41.0.x, 10.41.254.x) do not use. Another [attempt] gives another
-         * address; the same MAC and attempt always give the same one, so a restart comes back to it.
+         * The address a host gives itself, from its MAC, the way an OpenMANET node does ([NodeAddressing.staticIpFor]):
+         * the same MAC with nobody else about always gets the same address, so a restart comes back to it; an address
+         * or DHCP pool in [taken] is stepped over.
          */
-        fun selfAddress(mac: ByteArray, attempt: Int): Int {
-            var h = 17
-            for (b in mac) h = h * 31 + (b.toInt() and 0xFF)
-            h += attempt * 7919
-            h = h xor (h ushr 15)
-            val third = 128 + ((h ushr 8) and 0x3F)
-            var fourth = h and 0xFF
-            if (fourth == 0 || fourth == 255) fourth = 1 + (attempt % 253)
-            return (10 shl 24) or (41 shl 16) or (third shl 8) or fourth
-        }
+        fun selfAddress(mac: ByteArray, taken: List<PeerNode> = emptyList()): Int =
+            Inet.ip(NodeAddressing.staticIpFor(mac, taken) ?: NodeAddressing.slotIp(0))
         private const val ARP_TTL_MS = 120_000L
         private const val ARP_WAIT_MS = 3_000L
         private const val ARP_REQUEST_GAP_MS = 1_000L

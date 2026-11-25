@@ -5,6 +5,8 @@ import com.openmanet.halow.core.TestProfiles.hex
 import com.openmanet.halow.core.net.Cot
 import com.openmanet.halow.core.net.HostStack
 import com.openmanet.halow.core.net.Inet
+import com.openmanet.halow.core.openmanet.NodeAddressing
+import com.openmanet.halow.core.openmanet.PeerNode
 import java.time.Instant
 import kotlin.test.Test
 import kotlin.test.assertContentEquals
@@ -141,14 +143,32 @@ class HostStackTest {
         assertTrue(r.host.selfAssigned)
         val third = (r.host.ip shr 8) and 0xFF
         assertEquals(0x0a29, r.host.ip ushr 16, "10.41.x.x")
-        assertTrue(third in 128..191, "in the range nothing else uses: ${Inet.ipString(r.host.ip)}")
+        assertTrue(third in 1..252, "a node-style address, clear of the base's 10.41.0.x and the 10.41.253-254.x nodes: ${Inet.ipString(r.host.ip)}")
         assertEquals(16, r.host.prefixLength)
         assertEquals(0, r.host.gateway)
         val probes = arpProbes(r)
         assertEquals(3, probes.size, "three ARP probes, nobody's address as the sender")
         assertTrue(probes.all { Inet.i32(it, 14 + 24) == r.host.ip })
         assertEquals(HostStack.DhcpState.SELECTING, r.host.dhcpState, "DHCP goes on asking in the background")
-        assertEquals(HostStack.selfAddress(us, 0), r.host.ip, "the same MAC always gets the same address")
+        assertEquals(HostStack.selfAddress(us), r.host.ip, "the same MAC always gets the same address")
+    }
+
+    @Test
+    fun `the self-assigned address keeps clear of what the other nodes have announced`() {
+        val natural = HostStack.selfAddress(us)
+        val r = Rig(us)
+        // a node announces our natural address, and another a DHCP pool that covers the one after it
+        val first = PeerNode("aa:aa:aa:aa:aa:01", ip = Inet.ipString(natural))
+        val next = HostStack.selfAddress(us, listOf(first))
+        val offset = NodeAddressing.offsetOf(Inet.ipString(next))!!
+        val pool = PeerNode("aa:aa:aa:aa:aa:02", dhcpStart = offset - 2, dhcpLimit = 16)
+        r.host.neighbours = { listOf(first, pool) }
+        r.host.startDhcp()
+        r.tickFor(26_000)
+        assertTrue(r.host.selfAssigned)
+        val picked = NodeAddressing.offsetOf(Inet.ipString(r.host.ip))!!
+        assertTrue(r.host.ip != natural, "not the address a peer holds")
+        assertTrue(picked !in (offset - 2)..(offset - 2 + 15), "not inside the peer's pool: ${Inet.ipString(r.host.ip)}")
     }
 
     @Test
@@ -157,13 +177,13 @@ class HostStackTest {
         val other = hex("0e0000000002")
         r.host.startDhcp()
         r.tickFor(21_000)
-        val first = HostStack.selfAddress(us, 0)
+        val first = HostStack.selfAddress(us)
         assertFalse(r.host.configured, "still probing")
         r.host.onEthernet(arpReply(other, first, us, 0)) // another host answers for it
         r.tickFor(5_000)
         assertTrue(r.host.configured)
         assertTrue(r.host.ip != first, "moved on to the next candidate")
-        assertEquals(HostStack.selfAddress(us, 1), r.host.ip)
+        assertEquals(HostStack.selfAddress(us, listOf(PeerNode("", ip = Inet.ipString(first)))), r.host.ip)
     }
 
     @Test
@@ -198,15 +218,18 @@ class HostStackTest {
     }
 
     @Test
-    fun `self-assigned addresses stay in their own range and off the network and broadcast addresses`() {
+    fun `self-assigned addresses stay in the node range and off the network and broadcast addresses`() {
         val rnd = java.util.Random(11)
         repeat(2000) {
             val m = ByteArray(6).also { rnd.nextBytes(it) }
-            repeat(4) { attempt ->
-                val a = HostStack.selfAddress(m, attempt)
+            val taken = ArrayList<PeerNode>()
+            repeat(4) {
+                val a = HostStack.selfAddress(m, taken)
                 assertEquals(0x0a29, a ushr 16)
-                assertTrue(((a shr 8) and 0xFF) in 128..191)
-                assertTrue((a and 0xFF) in 1..254)
+                assertTrue(((a shr 8) and 0xFF) in 1..252, "third octet: ${Inet.ipString(a)}")
+                assertTrue((a and 0xFF) in 1..254, "fourth octet: ${Inet.ipString(a)}")
+                assertTrue(taken.none { it.ip == Inet.ipString(a) }, "each attempt is a new address")
+                taken += PeerNode("", ip = Inet.ipString(a))
             }
         }
     }

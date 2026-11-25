@@ -241,6 +241,8 @@ object MeshController {
     }
     r.alfred.identity = { nodeRecord(r) }
     r.alfred.start()
+    // an address of our own (no DHCP answer) keeps clear of what the other nodes have announced
+    host.neighbours = { r.alfred.peerNodes() }
     vif.onPowerApplied = { dbm -> r.appliedTxDbm = dbm }
     // the groups the settings say to carry (TAK's by default): joined on the mesh so the nodes
     // forward them to us, and handed to the VPN for the apps (see MeshRouter.meshGroups)
