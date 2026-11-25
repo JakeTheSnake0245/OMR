@@ -17,7 +17,9 @@ import com.openmanet.halow.core.net.LeaseRefresh
 import com.openmanet.halow.core.net.TakGateway
 import com.openmanet.halow.core.profile.Addressing
 import com.openmanet.halow.core.profile.MeshProfile
+import com.openmanet.halow.core.profile.PowerGuard
 import com.openmanet.halow.core.profile.WpaConfig
+import com.openmanet.halow.core.usb.MorseUsbException
 import com.tailscale.ipn.App
 import com.tailscale.ipn.BuildConfig
 import com.tailscale.ipn.mesh.MeshRouter
@@ -67,6 +69,8 @@ object MeshController {
       /** The phone's IPv4 address on the mesh once it has one (DHCP or static), and its prefix length. */
       val address: String? = null,
       val prefixLength: Int = 0,
+      /** The address was chosen by the phone itself because no DHCP server answered (it keeps asking). */
+      val selfAssigned: Boolean = false,
   )
 
   /** Preference (in MeshRouter's file) that turns on the loopback TAK gateway, a fallback. */
@@ -93,6 +97,8 @@ object MeshController {
               Dispatchers.IO +
               CoroutineExceptionHandler { _, e ->
                 HaLowLog.line("mesh: background task stopped: ${e.message ?: e}")
+                // a USB transfer that failed or came back short: see whether the chip has hung (restarts the radio if so)
+                if (e is MorseUsbException) HaLow.onBusError(e.message ?: e.toString())
               }
       )
 
@@ -135,6 +141,9 @@ object MeshController {
     val frames = Channel<MeshData.Frame>(256, BufferOverflow.DROP_OLDEST)
     @Volatile var process: Process? = null
     @Volatile var stopping = false
+
+    /** The power the radio was running at once the mesh joined, in dBm (null until it has). */
+    @Volatile var appliedTxDbm: Double? = null
     val peers = ConcurrentHashMap.newKeySet<String>()
   }
 
@@ -183,7 +192,10 @@ object MeshController {
     blocker()?.let {
       return it
     }
-    val profile = HaLowProfiles.active()!!
+    val chosen = HaLowProfiles.active()!!
+    // The power this phone's dongle was found able to carry (see PowerGuard): the profile's setting, cut to it.
+    val power = PowerGuard.setting(chosen.txPowerDbm, TxPowerStore.cap(chosen.opBwMhz))
+    val profile = if (power == chosen.txPowerDbm) chosen else chosen.copy(txPowerDbm = power)
     val resolved = profile.resolve()
     val password = HaLowProfiles.password(profile.id)!!
     val hw = HaLow.runningHardware()!!
@@ -210,6 +222,7 @@ object MeshController {
     node.ethernetSink = host::onEthernet
     host.ipSink = { packet -> packetSink?.invoke(packet) }
     val r = Run(profile, vif, node, host, socket, conf)
+    vif.onPowerApplied = { dbm -> r.appliedTxDbm = dbm }
     // the groups the settings say to carry (TAK's by default): joined on the mesh so the nodes
     // forward them to us, and handed to the VPN for the apps (see MeshRouter.meshGroups)
     MeshRouter.meshGroups().forEach { host.joinGroup(Inet.ip(it)) }
@@ -320,6 +333,21 @@ object MeshController {
         HaLowLog.line("mesh: restart refused — $it")
       }
     }
+  }
+
+  /**
+   * The radio hung while the mesh was running: lower the power it is allowed by one step (see PowerGuard), kept for
+   * this phone and channel width, and start from there. Returns what was done, for the log, or null if nothing was.
+   * Called before the mesh is stopped; a radio that was not transmitting (no mesh running) says nothing about power.
+   */
+  fun stepPowerDownAfterHang(): String? {
+    val r = synchronized(this) { run } ?: return null
+    val applied = r.appliedTxDbm ?: return null
+    val bw = r.profile.opBwMhz
+    val before = TxPowerStore.cap(bw)
+    val next = PowerGuard.capAfterHang(Math.floor(applied).toInt(), before) ?: return "it hung at ${applied} dBm, the lowest it is cut to"
+    TxPowerStore.setCap(bw, next)
+    return "it hung at $applied dBm: holding it to $next dBm from now on"
   }
 
   /**
@@ -566,7 +594,7 @@ object MeshController {
               r.profile.name,
               if (up) "beaconing" else "waiting for the supplicant to join the mesh",
               r.vif.stats.toString() +
-                  " " +
+                  " rates[" + r.vif.rateSummary() + "] " +
                   r.node.describe() +
                   " " +
                   r.host.describe() +
@@ -574,6 +602,7 @@ object MeshController {
               r.peers.sorted(),
               address = r.host.ip.takeIf { it != 0 }?.let(Inet::ipString),
               prefixLength = r.host.prefixLength,
+              selfAssigned = r.host.selfAssigned,
           )
     }
   }

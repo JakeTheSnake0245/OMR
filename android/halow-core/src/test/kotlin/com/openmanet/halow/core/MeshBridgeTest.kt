@@ -651,7 +651,13 @@ class MeshBridgeTest {
         assertEquals(0x4388, (u[0].toInt() and 0xFF) or ((u[1].toInt() and 0xFF) shl 8)) // QoS data, ToDS+FromDS, protected
         val mu = assertNotNull(MeshData.parse(du.header, du.body))
         assertContentEquals(peer, mu.da); assertContentEquals(peer, mu.ra); assertContentEquals(rig.chip.macAddress, mu.sa)
-        assertEquals(4, SkbHeader.parse(rig.chip.packetsReceived.last { it.first == Yaps.TX_Q }.second).union[16].toInt())
+        // a unicast frame carries a chain of rates (rate control) and an id for its status; the way out is MCS0
+        val ut = SkbHeader.parse(rig.chip.packetsReceived.last { it.first == Yaps.TX_Q }.second).union
+        assertTrue(MorseUsbCommand.getLe32(ut, 4) != 0, "a packet id, so the TX status can be matched")
+        val chain = (0 until 4).map { i -> MorseUsbCommand.getLe32(ut, 12 + 5 * i) to (ut[16 + 5 * i].toInt() and 0xFF) }
+            .filter { it.second > 0 }
+        assertTrue(chain.size in 1..4 && chain.all { it.second in 1..8 })
+        assertTrue(chain.any { ((it.first ushr 4) and 0xF) == 0 }, "MCS0 is in the chain: $chain")
 
         // a neighbour we hold no pairwise key for gets nothing
         assertTrue(!rig.vif.sendData(hex("020000000001"), 0x4305, byteArrayOf(1)))

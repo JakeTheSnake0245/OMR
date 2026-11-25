@@ -53,6 +53,7 @@ import com.openmanet.halow.core.profile.DynamicPeering
 import com.openmanet.halow.core.profile.ImportException
 import com.openmanet.halow.core.profile.MeshProfile
 import com.openmanet.halow.core.profile.ProfileJson
+import com.openmanet.halow.core.profile.PowerGuard
 import com.openmanet.halow.core.profile.TxPower
 import com.openmanet.halow.core.s1g.S1gPlan
 import com.tailscale.ipn.R
@@ -695,6 +696,21 @@ private fun ProfileEditor(initial: MeshProfile, isNew: Boolean, onDone: (MeshPro
         SubtleText(
             stringResource(R.string.halow_profile_tx_help, txLimit, TxPower.mw(txLimit))
         )
+        // The app lowers the power by itself when the radio hangs (PowerGuard): say so, and let it be lifted again.
+        var heldAt by remember(bw) { mutableStateOf(TxPowerStore.cap(bw)) }
+        heldAt?.let { cap ->
+          if (PowerGuard.isHolding(txSetting, txLimit, cap)) {
+            SubtleText(stringResource(R.string.halow_tx_held, cap))
+            TextButton(
+                onClick = {
+                  TxPowerStore.clearCap(bw)
+                  heldAt = null
+                }
+            ) {
+              Text(stringResource(R.string.halow_tx_held_reset))
+            }
+          }
+        }
         Lists.MutedHeader(stringResource(R.string.halow_profile_primary_width))
         ChipRow {
           listOf(1, 2)

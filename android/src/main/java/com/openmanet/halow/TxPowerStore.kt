@@ -21,6 +21,30 @@ object TxPowerStore {
     } catch (_: Exception) {}
   }
 
+  /**
+   * The power this phone's dongle was found able to run at (see PowerGuard): lowered by one step each time the radio
+   * hung, kept for the channel width because the transmit current depends on it. Null until it has hung.
+   */
+  fun cap(bwMhz: Int): Int? =
+      try {
+        val p = prefs()
+        if (p.contains("cap_$bwMhz")) p.getInt("cap_$bwMhz", 0).takeIf { it > 0 } else null
+      } catch (_: Exception) {
+        null
+      }
+
+  fun setCap(bwMhz: Int, dbm: Int) {
+    try {
+      prefs().edit().putInt("cap_$bwMhz", dbm).apply()
+    } catch (_: Exception) {}
+  }
+
+  fun clearCap(bwMhz: Int) {
+    try {
+      prefs().edit().remove("cap_$bwMhz").apply()
+    } catch (_: Exception) {}
+  }
+
   fun learned(country: String, bwMhz: Int): Double? =
       try {
         val p = prefs()

@@ -73,8 +73,13 @@ object TxInfo {
      * A data frame: MCS0 at [bwMhz] to start with, a single attempt for group addressed frames (nobody acknowledges
      * them) and several for unicast. No hardware encryption: the frame is already protected (crypto_in_host).
      */
-    fun data(vifId: Int, bwMhz: Int, groupAddressed: Boolean, tid: Int): ByteArray =
-        build(TxFlags.vif(vifId), tid = tid and 0xF, rates = listOf(Rate(RateCode.mcs0(bwMhz), if (groupAddressed) 1 else 4)))
+    fun data(vifId: Int, bwMhz: Int, groupAddressed: Boolean, tid: Int, rates: List<Rate>? = null, pktId: Int = 0): ByteArray =
+        build(
+            TxFlags.vif(vifId),
+            tid = tid and 0xF,
+            rates = rates ?: listOf(Rate(RateCode.mcs0(bwMhz), if (groupAddressed) 1 else 4)),
+            pktId = pktId,
+        )
 
     /**
      * A management frame: highest TID, not power-save buffered. Whether an ACK is awaited follows from the

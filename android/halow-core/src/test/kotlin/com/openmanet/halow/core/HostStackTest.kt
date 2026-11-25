@@ -124,6 +124,93 @@ class HostStackTest {
         assertEquals(myIp, r.host.ip)
     }
 
+    private fun Rig.tickFor(ms: Long, step: Long = 500) { var t = 0L; while (t < ms) { now += step; host.tick(); t += step } }
+
+    private fun arpProbes(r: Rig) = r.ofType(Inet.ETH_ARP).filter { Inet.i32(it, 14 + 14) == 0 && Inet.i32(it, 14 + 24) != 0 }
+
+    @Test
+    fun `with no DHCP server the host takes an address of its own after probing it`() {
+        val r = Rig(us)
+        r.host.startDhcp()
+        r.tickFor(19_000)
+        assertFalse(r.host.configured, "it waits for DHCP first")
+        assertTrue(arpProbes(r).isEmpty())
+        r.tickFor(1_000)
+        r.tickFor(4_000)
+        assertTrue(r.host.configured)
+        assertTrue(r.host.selfAssigned)
+        val third = (r.host.ip shr 8) and 0xFF
+        assertEquals(0x0a29, r.host.ip ushr 16, "10.41.x.x")
+        assertTrue(third in 128..191, "in the range nothing else uses: ${Inet.ipString(r.host.ip)}")
+        assertEquals(16, r.host.prefixLength)
+        assertEquals(0, r.host.gateway)
+        val probes = arpProbes(r)
+        assertEquals(3, probes.size, "three ARP probes, nobody's address as the sender")
+        assertTrue(probes.all { Inet.i32(it, 14 + 24) == r.host.ip })
+        assertEquals(HostStack.DhcpState.SELECTING, r.host.dhcpState, "DHCP goes on asking in the background")
+        assertEquals(HostStack.selfAddress(us, 0), r.host.ip, "the same MAC always gets the same address")
+    }
+
+    @Test
+    fun `an address someone else holds is not taken`() {
+        val r = Rig(us)
+        val other = hex("0e0000000002")
+        r.host.startDhcp()
+        r.tickFor(21_000)
+        val first = HostStack.selfAddress(us, 0)
+        assertFalse(r.host.configured, "still probing")
+        r.host.onEthernet(arpReply(other, first, us, 0)) // another host answers for it
+        r.tickFor(5_000)
+        assertTrue(r.host.configured)
+        assertTrue(r.host.ip != first, "moved on to the next candidate")
+        assertEquals(HostStack.selfAddress(us, 1), r.host.ip)
+    }
+
+    @Test
+    fun `a DHCP lease replaces the self-assigned address`() {
+        val r = Rig(us)
+        r.host.startDhcp()
+        val xid = Inet.i32(udpPayload(r.ipFrames(Inet.PROTO_UDP).first()), 4)
+        r.tickFor(26_000)
+        assertTrue(r.host.selfAssigned)
+        val own = r.host.ip
+        r.host.onEthernet(dhcpReply(2, xid, myIp, us)) // the base came back
+        r.host.onEthernet(dhcpReply(5, xid, myIp, us))
+        assertEquals(HostStack.DhcpState.BOUND, r.host.dhcpState)
+        assertEquals(myIp, r.host.ip)
+        assertTrue(own != myIp)
+        assertFalse(r.host.selfAssigned)
+        assertEquals(routerIp, r.host.gateway)
+    }
+
+    @Test
+    fun `a DHCP server that answers in time is never second-guessed`() {
+        val r = Rig(us)
+        r.host.startDhcp()
+        val xid = Inet.i32(udpPayload(r.ipFrames(Inet.PROTO_UDP).first()), 4)
+        r.tickFor(5_000)
+        r.host.onEthernet(dhcpReply(2, xid, myIp, us))
+        r.host.onEthernet(dhcpReply(5, xid, myIp, us))
+        r.tickFor(60_000)
+        assertEquals(myIp, r.host.ip)
+        assertFalse(r.host.selfAssigned)
+        assertTrue(arpProbes(r).isEmpty(), "no probes were sent")
+    }
+
+    @Test
+    fun `self-assigned addresses stay in their own range and off the network and broadcast addresses`() {
+        val rnd = java.util.Random(11)
+        repeat(2000) {
+            val m = ByteArray(6).also { rnd.nextBytes(it) }
+            repeat(4) { attempt ->
+                val a = HostStack.selfAddress(m, attempt)
+                assertEquals(0x0a29, a ushr 16)
+                assertTrue(((a shr 8) and 0xFF) in 128..191)
+                assertTrue((a and 0xFF) in 1..254)
+            }
+        }
+    }
+
     @Test
     fun `DHCP keeps asking while nobody answers, and starts over after a refusal`() {
         val r = Rig(us)

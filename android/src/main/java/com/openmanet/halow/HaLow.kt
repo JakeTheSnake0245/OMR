@@ -699,6 +699,9 @@ object HaLow {
         HaLowLog.line("radio: $why")
         // Decide "unplugged or not" before the reset: a reset can take the device off the bus for a moment.
         val stillListed = findDongle() != null
+        // A radio that hangs while still plugged in is one the phone's supply cannot carry at this power: start the
+        // next run one step lower (PowerGuard), so a phone settles on what it can sustain without anyone looking.
+        if (stillListed) MeshController.stepPowerDownAfterHang()?.let { HaLowLog.line("radio: $it") }
         if (stillListed && s != null) resetUsb(s)
         closeSession()
         MeshController.onRadioLost()
@@ -711,6 +714,25 @@ object HaLow {
         setStatus(Phase.FAILED, "The radio stopped answering", "Restarting it…")
         recoverLater()
       }
+    }
+  }
+
+  /**
+   * A mesh task died on a USB error. If the chip no longer answers (it reads back zeros), restart the radio now, not
+   * at the second failed health check a minute or so later: the mesh is dead from the moment the transfers fail.
+   * A chip that still answers is left to the health checks (the error was a one-off).
+   */
+  fun onBusError(why: String) {
+    val s = session ?: return
+    if (_ui.value.phase != Phase.RUNNING) return
+    scope.launch {
+      val msg =
+          try {
+            withContext(Dispatchers.IO) { s.hw.healthCheck() }
+          } catch (_: MorseUsbException.Detached) {
+            return@launch // the driver already knows: the ticker restarts the radio
+          }
+      if (msg != null && HealthTracker.chipGone(msg)) radioFault(s, "the chip stopped answering ($why; $msg)")
     }
   }
 

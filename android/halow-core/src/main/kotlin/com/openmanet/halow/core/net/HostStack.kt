@@ -91,6 +91,21 @@ class HostStack(
     private var serverId = 0
     private var offered = 0
     private var dhcpSentMs = 0L
+
+    // --- self-assigned address -------------------------------------------------------------------------------
+    // A mesh with no DHCP server in reach (the base switched off or out of range, two phones on their own) used to
+    // leave the phones without any address, so they could not even talk to each other. After SELF_ASSIGN_AFTER_MS
+    // without an answer the host takes an address of its own, in a range nothing else uses, checks with ARP that nobody
+    // else holds it, and keeps asking DHCP in the background: the first lease that arrives replaces it.
+    private var discoveryStartMs = 0L
+    private var selfProbe: SelfProbe? = null
+    private var selfAttempt = 0
+
+    private class SelfProbe(val candidate: Int, var sent: Int = 0, var nextMs: Long = 0L)
+
+    /** True while the address in use is one the host chose for itself because no DHCP server answered. */
+    @Volatile var selfAssigned = false
+        private set
     private var dhcpInterval = DHCP_RETRY_START_MS
     private var leaseEndMs = 0L
     private var renewAtMs = 0L
@@ -142,8 +157,9 @@ class HostStack(
         beginDiscovery()
     }
 
-    private fun apply(address: Int, prefix: Int, gw: Int, dnsServer: Int, how: String) {
+    private fun apply(address: Int, prefix: Int, gw: Int, dnsServer: Int, how: String, self: Boolean = false) {
         val changed = address != ip
+        selfAssigned = self
         ip = address; prefixLength = prefix; gateway = gw; dns = dnsServer
         val text = "${Inet.ipString(address)}/$prefix" +
             (if (gw != 0) " via ${Inet.ipString(gw)}" else "") + (if (dnsServer != 0) " dns ${Inet.ipString(dnsServer)}" else "") + " ($how)"
@@ -158,6 +174,7 @@ class HostStack(
 
     private fun unconfigure() {
         ip = 0; prefixLength = 0; gateway = 0; dns = 0
+        selfAssigned = false; selfProbe = null
     }
 
     /** Joins a multicast group: frames for it are delivered, and (once we have an address) IGMP announces it. */
@@ -212,6 +229,7 @@ class HostStack(
             }
             DhcpState.OFF -> Unit
         }
+        tickSelfAddress(now)
         val due = igmpQueue.iterator()
         while (due.hasNext()) {
             val (group, at) = due.next()
@@ -224,6 +242,41 @@ class HostStack(
             val (_, p) = it.next()
             if (p.deadlineMs <= now) { it.remove(); p.done(null) }
         }
+    }
+
+    /** The self-assigned address: wait for DHCP, pick a candidate, probe it with ARP, take it if nobody objects. */
+    private fun tickSelfAddress(now: Long) {
+        // only while a discovery is under way and nothing has been configured: an offer or a lease ends it
+        if (dhcpState != DhcpState.SELECTING || ip != 0) { selfProbe = null; return }
+        val p = selfProbe
+        if (p == null) {
+            if (now - discoveryStartMs >= SELF_ASSIGN_AFTER_MS) {
+                val candidate = selfAddress(mac, selfAttempt)
+                log("host: no DHCP answer in ${SELF_ASSIGN_AFTER_MS / 1000} s; checking ${Inet.ipString(candidate)} for a self-assigned address")
+                selfProbe = SelfProbe(candidate, nextMs = now)
+            }
+        } else if (now >= p.nextMs) {
+            if (p.sent < SELF_PROBES) {
+                sendArp(1, Inet.BROADCAST_MAC, ByteArray(6), 0, p.candidate) // an ARP probe: nobody's address as sender
+                p.sent++
+                p.nextMs = now + SELF_PROBE_GAP_MS
+            } else {
+                selfProbe = null
+                apply(p.candidate, 16, 0, 0, "self-assigned: no DHCP server answered", self = true)
+            }
+        }
+    }
+
+    /** Somebody else uses (or is probing for) the address under test: try the next candidate. */
+    private fun selfProbeConflict(senderMac: ByteArray, senderIp: Int, targetIp: Int, op: Int) {
+        val p = selfProbe ?: return
+        if (senderMac.contentEquals(mac)) return // our own frame flooded back
+        val claimed = senderIp == p.candidate || (op == 1 && senderIp == 0 && targetIp == p.candidate)
+        if (!claimed) return
+        selfAttempt++
+        val next = selfAddress(mac, selfAttempt)
+        log("host: ${Inet.ipString(p.candidate)} is taken; trying ${Inet.ipString(next)}")
+        selfProbe = SelfProbe(next, nextMs = nowMs())
     }
 
     // --- receive ------------------------------------------------------------------------------------------------
@@ -248,6 +301,7 @@ class HostStack(
         val senderIp = Inet.i32(f, o + 14)
         val targetIp = Inet.i32(f, o + 24)
         count("rx.arp")
+        selfProbeConflict(senderMac, senderIp, targetIp, op)
         if (senderIp != 0 && ip != 0 && sameSubnet(senderIp)) learn(senderIp, senderMac)
         if (op == 1 && ip != 0 && targetIp == ip) {
             sendArp(2, senderMac, senderMac, ip, senderIp)
@@ -474,6 +528,7 @@ class HostStack(
 
     private fun beginDiscovery() {
         dhcpState = DhcpState.SELECTING
+        discoveryStartMs = nowMs()
         xid = random.nextInt()
         dhcpInterval = DHCP_RETRY_START_MS
         offered = 0; serverId = 0
@@ -558,7 +613,7 @@ class HostStack(
                 dhcpState = DhcpState.BOUND
                 val prefix = if (mask != 0) Inet.prefixOf(mask) else 24
                 if (yiaddr != ip) apply(yiaddr, prefix, router, dnsServer, "DHCP, lease ${seconds}s")
-                else { gateway = router; dns = dnsServer }
+                else { gateway = router; dns = dnsServer; selfAssigned = false }
                 onLease?.invoke(Lease(yiaddr, prefix, router, dnsServer, server, seconds, now))
             }
             type == 6 -> { // NAK
@@ -587,6 +642,27 @@ class HostStack(
         private const val IGMP_LEAVE = 0x17
         private const val DHCP_RETRY_START_MS = 3_000L
         private const val DHCP_RETRY_MAX_MS = 12_000L
+
+        /** How long a discovery goes unanswered before the host takes an address of its own. */
+        const val SELF_ASSIGN_AFTER_MS = 20_000L
+        private const val SELF_PROBES = 3
+        private const val SELF_PROBE_GAP_MS = 500L
+
+        /**
+         * The address a host gives itself, from its MAC: 10.41.128.0 to 10.41.191.255, a range the base's DHCP pool
+         * (10.41.0.x) and the nodes' own addresses (10.41.0.x, 10.41.254.x) do not use. Another [attempt] gives another
+         * address; the same MAC and attempt always give the same one, so a restart comes back to it.
+         */
+        fun selfAddress(mac: ByteArray, attempt: Int): Int {
+            var h = 17
+            for (b in mac) h = h * 31 + (b.toInt() and 0xFF)
+            h += attempt * 7919
+            h = h xor (h ushr 15)
+            val third = 128 + ((h ushr 8) and 0x3F)
+            var fourth = h and 0xFF
+            if (fourth == 0 || fourth == 255) fourth = 1 + (attempt % 253)
+            return (10 shl 24) or (41 shl 16) or (third shl 8) or fourth
+        }
         private const val ARP_TTL_MS = 120_000L
         private const val ARP_WAIT_MS = 3_000L
         private const val ARP_REQUEST_GAP_MS = 1_000L

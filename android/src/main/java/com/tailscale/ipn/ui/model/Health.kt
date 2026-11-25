@@ -11,6 +11,31 @@ import com.tailscale.ipn.ui.theme.warning
 import kotlinx.serialization.Serializable
 
 class Health {
+  companion object {
+    private val NETWORK_ERRORS =
+        listOf(
+            "fetch control key",
+            "context canceled",
+            "failed to resolve",
+            "no such host",
+            "dial tcp",
+            "i/o timeout",
+            "connection refused",
+            "connection reset",
+            "network is unreachable",
+            "no route to host",
+            "tls handshake",
+            "deadline exceeded",
+            "refused",
+        )
+
+    /** True if a login error text is the phone failing to reach the server, not the server turning it away. */
+    fun isNetworkLoginError(text: String): Boolean {
+      val t = text.lowercase()
+      return NETWORK_ERRORS.any { t.contains(it) }
+    }
+  }
+
   @Serializable
   data class State(
       // WarnableCode -> UnhealthyState or null
@@ -33,6 +58,35 @@ class Health {
         it.any { depWarnableCode -> currentWarnableCodes.contains(depWarnableCode) }
       } == true
     }
+
+    /**
+     * The warning as this app words it. Two of Tailscale's own warnings read as "your account is broken" when the
+     * cause is only that the tailnet server cannot be reached from where the phone is, which is the normal state on a
+     * mesh with no way out: "Logged out" whose last login error is a failed fetch of the server's key (or a lookup,
+     * connection or timeout failure), and "Out of sync". Nothing needs signing in again, and the local mesh is not
+     * affected, so they say so. Everything else is left as Tailscale says it, and a real logout (no network error
+     * in it) stays "Logged out".
+     */
+    fun reworded(): UnhealthyState =
+        when {
+          WarnableCode == "login-state" && Health.isNetworkLoginError(Text) ->
+              copy(
+                  Title = "Can't reach the tailnet server",
+                  Text =
+                      "You are still signed in; nothing needs signing in again. The phone just can't reach the " +
+                          "tailnet server from where it is. The local mesh keeps working, and the tailnet " +
+                          "comes back by itself when a network that reaches the server is up (the mesh " +
+                          "gateway's internet, Wi-Fi or mobile data).",
+              )
+          WarnableCode == "not-in-map-poll" ->
+              copy(
+                  Title = "Waiting for the tailnet server",
+                  Text =
+                      "Nothing heard from the tailnet server for a few minutes. The local mesh is not " +
+                          "affected; this clears by itself when a path to the server is back.",
+              )
+          else -> this
+        }
 
     /** Hydrated value copied to the clipboard for debugging. */
     val clipboardText: String

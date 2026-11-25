@@ -79,7 +79,9 @@ class HealthNotifier(
     }
   }
 
-  private fun notifyHealthUpdated(warnings: Array<UnhealthyState>) {
+  private fun notifyHealthUpdated(incoming: Array<UnhealthyState>) {
+    // "Logged out" and "Out of sync" that only mean the server cannot be reached from here say so (see reworded)
+    val warnings = incoming.map { it.reworded() }.toTypedArray()
     val warningsBeforeAdd = currentWarnings.value
     val currentWarnableCodes = warnings.map { it.WarnableCode }.toSet()
     val addedWarnings: MutableSet<UnhealthyState> = mutableSetOf()

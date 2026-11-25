@@ -126,6 +126,9 @@ class MeshVif(
      */
     @Volatile var onChannelPower: ((Double) -> Unit)? = null
 
+    /** The power the radio runs at once the mesh is joined, in dBm: the profile's setting as the firmware applied it, else the limit. */
+    @Volatile var onPowerApplied: ((Double) -> Unit)? = null
+
     /** Keys wpa_supplicant installed: per-peer pairwise and group keys, our own group key. */
     val keys = MeshKeys()
 
@@ -265,10 +268,12 @@ class MeshVif(
         val limit = runCatching { cmds.setTxPower(TxPower.CHIP_MAX_DBM) }.getOrNull()
         log("mesh: vif $id on $channel, tx power was ${set.txPowerDbm} dBm, this radio allows up to ${limit ?: "an unknown"} dBm here")
         limit?.let { runCatching { onChannelPower?.invoke(it) } }
-        p.txPowerDbm?.let { dbm ->
+        val running = p.txPowerDbm?.let { dbm ->
             val applied = cmds.setTxPower(dbm) // morse_mac_set_txpower
             log("mesh: tx power set to $applied dBm (profile asked for $dbm)")
-        }
+            applied
+        } ?: limit
+        running?.let { runCatching { onPowerApplied?.invoke(it) } }
         runCatching { cmds.setBssid(id, macAddress) }
             .onFailure { log("mesh: BSSID_SET refused (${it.message}); continuing") }
         cmds.configBss(id, p.beaconIntervalTu, p.dtimPeriod, 0)
@@ -434,7 +439,13 @@ class MeshVif(
             meshSeq++
             val built = MeshData.build(da, ta, da, ta, tid, dataSeq, meshSeq, MeshData.DEFAULT_TTL, etherType, payload)
             val frame = Ccmp.encrypt(key.tk, built.header, built.body, key.nextTxPn(), key.keyId)
-            yaps.enqueue(Yaps.TX_Q, SkbHeader.txPacket(SkbChan.DATA, frame, TxInfo.data(vifId, channel.opBwMhz, group, tid)))
+            // A unicast frame goes out with a chain of rates the neighbour is known to carry (see RateControl); a group
+            // frame, which nobody acknowledges, stays at the robust rate.
+            val plan = if (group) null else rates.plan(da)
+            yaps.enqueue(
+                Yaps.TX_Q,
+                SkbHeader.txPacket(SkbChan.DATA, frame, TxInfo.data(vifId, channel.opBwMhz, group, tid, plan?.rates, plan?.pktId ?: 0)),
+            )
         }
         yaps.service()
         stats.dataSent.incrementAndGet()
@@ -510,11 +521,44 @@ class MeshVif(
         dataSink?.invoke(m, rssi)
     }
 
+    /** Rate control for the unicast data frames (see [RateControl]); one per operating width. */
+    private val rates by lazy { RateControl(channel.opBwMhz) }
+    @Volatile private var statusLogged = 0
+
+    /** What each neighbour's rate is at now, for the diagnostics line. */
+    fun rateSummary(): String = rates.describe()
+
+    /**
+     * `struct morse_skb_tx_status` (skb_header.h): flags u32, pkt_id u32, tid, channel, per-attempt A-MPDU and
+     * missing-block-ack bitmaps (u8 each), then four (rate code u32, tries u8) pairs, packed. Not acknowledged when
+     * the NO_ACK flag is set. The first few are logged so the reading can be checked against the air.
+     */
+    private fun onTxStatus(header: SkbHeader) {
+        val u = header.union
+        if (u.size < 32) return
+        fun le32(o: Int) = (u[o].toInt() and 0xFF) or ((u[o + 1].toInt() and 0xFF) shl 8) or ((u[o + 2].toInt() and 0xFF) shl 16) or ((u[o + 3].toInt() and 0xFF) shl 24)
+        val flags = le32(0)
+        val pktId = le32(4)
+        val used = ArrayList<RateControl.Used>(4)
+        for (i in 0 until 4) {
+            val code = le32(12 + 5 * i)
+            val tries = u[16 + 5 * i].toInt() and 0xFF
+            if (tries > 0) used += RateControl.Used(RateControl.mcsOf(code), tries)
+        }
+        if (pktId == 0) return // a beacon or a management frame: not one of ours to adapt on
+        val acked = flags and TxFlags.NO_ACK == 0
+        if (statusLogged < 16) {
+            statusLogged++
+            log("mesh: tx status pkt=$pktId flags=0x%x acked=$acked rates=${used.joinToString(",") { "MCS${it.mcs}x${it.tries}" }}".format(flags))
+        }
+        rates.onStatus(pktId, acked, used)
+    }
+
     // --- RX -----------------------------------------------------------------------------------------------
 
     /** Plug into `CommandChannel.onDataFrame`. */
     fun onRx(queue: Int, header: SkbHeader, skb: ByteArray) {
-        if (queue == Yaps.TX_STATUS_Q) { stats.txStatus.incrementAndGet(); return }
+        if (queue == Yaps.TX_STATUS_Q) { stats.txStatus.incrementAndGet(); onTxStatus(header); return }
         if (queue != Yaps.RX_Q) return
         if (header.channel != SkbChan.DATA && header.channel != SkbChan.NDP_FRAMES && header.channel != SkbChan.MGMT) return
         val end = header.payloadOffset + header.len

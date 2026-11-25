@@ -143,6 +143,7 @@ fun OpsDashboard(
             else if (longwave && meshHost.address != null)
                 listOfNotNull(
                         meshHost.address,
+                        stringResource(R.string.dash_mesh_self_assigned).takeIf { meshHost.selfAssigned },
                         meshHost.peers.size
                             .takeIf { it > 0 }
                             ?.let { resources.getQuantityString(R.plurals.dash_sum_nodes, it, it) },
