@@ -461,6 +461,9 @@ object HaLow {
                       HaLowLog.line("mesh: net ${it.status.value} ${it.counters()}")
                     }
                 "mesh_probe" -> MeshController.probeTak()?.let { HaLowLog.line("mesh: $it") }
+                // The phone as an OpenMANET node: announce it to the other nodes (or stop), and list the ones it knows.
+                "node_publish" -> MeshController.setPublishing(intent.getBooleanExtra("on", false))
+                "node_peers" -> MeshController.logNodes()?.let { HaLowLog.line("mesh: $it") }
                 // A plain app socket on a multicast group, to see what apps can do on which interface.
                 "mcast_listen" ->
                     DebugMulticast.listen(

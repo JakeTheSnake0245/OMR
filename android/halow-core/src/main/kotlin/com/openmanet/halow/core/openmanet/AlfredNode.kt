@@ -45,11 +45,27 @@ class AlfredNode(
     private var lastPushMs = 0L
     private var lastRequestMs = 0L
     private var lastPrimary: String? = null
+    private val rawLogged = HashSet<String>()
     private val counters = java.util.concurrent.ConcurrentHashMap<String, java.util.concurrent.atomic.AtomicLong>()
 
     fun counter(name: String): Long = counters[name]?.get() ?: 0L
 
     private fun count(name: String) = counters.computeIfAbsent(name) { java.util.concurrent.atomic.AtomicLong() }.incrementAndGet()
+
+    /** One line of what is known and what has been exchanged, for the status line and the log. */
+    @Synchronized
+    fun describe(): String =
+        "alfred[primaries=${primaries.size} nodes=${nodes.size} gateways=${gateways.size} publishing=$publishing " +
+            counters.entries.sortedBy { it.key }.joinToString(" ") { "${it.key}=${it.value.get()}" } + "]"
+
+    /** A line per other node, for the log: name, MAC, address, DHCP pool and position. */
+    @Synchronized
+    fun dump(): List<String> =
+        nodes.values.map { it.value }.sortedBy { it.hostname }.map { n ->
+            "alfred: node ${n.hostname.ifEmpty { "?" }} mac=${n.mac} ip=${n.ipaddr}" +
+                (if (n.dhcpLimit.isNotEmpty()) " pool=${n.dhcpStart}+${n.dhcpLimit}" else "") +
+                (n.position?.let { " pos=%.5f,%.5f alt=%.0f".format(it.latitude, it.longitude, it.altitude) } ?: "")
+        } + gateways.values.map { "alfred: gateway ${it.value.hostname} mac=${it.value.mac} ip=${it.value.ipaddr}" }
 
     /** Starts listening on alfred's port. */
     fun start() = ipv6.listen(Alfred.PORT) { src, _, _, _, payload -> onDatagram(src, payload) }
@@ -103,6 +119,15 @@ class AlfredNode(
     private fun accept(r: AlfredRecord, askedType: Int) {
         if (r.type != askedType || r.version != OpenManetRecords.VERSION) { count("rx.record.skipped"); return }
         val key = NodeAddressing.macText(r.source)
+        if (rawLogged.add("${r.type}/$key")) {
+            // the first record of each kind from each node, as it came: lets a person compare it with what this client would send
+            val again = when (r.type) {
+                OpenManetRecords.TYPE_NODE -> OpenManetRecords.decodeNode(r.payload)?.let(OpenManetRecords::encodeNode)
+                else -> OpenManetRecords.decodeGateway(r.payload)?.let(OpenManetRecords::encodeGateway)
+            }
+            log("alfred: first record type ${r.type} from $key raw=${Ipv6Host.hex(r.payload)} " +
+                if (again == null) "(does not decode)" else if (again.contentEquals(r.payload)) "(re-encodes identically)" else "(re-encodes differently: ${Ipv6Host.hex(again)})")
+        }
         when (r.type) {
             OpenManetRecords.TYPE_NODE -> {
                 val n = OpenManetRecords.decodeNode(r.payload) ?: run { count("rx.record.bad"); return }

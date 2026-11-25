@@ -13,7 +13,11 @@ import com.openmanet.halow.core.mesh.WpasBridgeServer
 import com.openmanet.halow.core.net.Cot
 import com.openmanet.halow.core.net.HostStack
 import com.openmanet.halow.core.net.Inet
+import com.openmanet.halow.core.net.Ipv6Host
 import com.openmanet.halow.core.net.LeaseRefresh
+import com.openmanet.halow.core.openmanet.AlfredNode
+import com.openmanet.halow.core.openmanet.NodeAddressing
+import com.openmanet.halow.core.openmanet.NodeRecord
 import com.openmanet.halow.core.net.TakGateway
 import com.openmanet.halow.core.profile.Addressing
 import com.openmanet.halow.core.profile.MeshProfile
@@ -134,6 +138,16 @@ object MeshController {
     @Volatile var gateway: TakGateway? = null
 
     /**
+     * The phone as a node of an OpenMANET mesh: IPv6 link-local (for alfred, the mesh's data sharing) and the alfred
+     * client that sees the other nodes and, if [NodeSettings.publish] is on, announces this one.
+     */
+    val ipv6 = Ipv6Host(host.mac, node::sendEthernet, log = HaLowLog::line)
+    val alfred = AlfredNode(ipv6, host.mac, log = HaLowLog::line)
+    var lastNodeTickMs = 0L
+    var lastAnnounceMs = 0L
+    var lastNodeLogMs = 0L
+
+    /**
      * Data frames from the radio. They arrive on the thread that holds the radio's queue lock, and
      * the batman node sends (taking that lock) while holding its own: handing frames over through
      * this queue keeps the receive thread from ever waiting on the node.
@@ -219,9 +233,14 @@ object MeshController {
     val node = BatmanNode(MeshVifTransport(vif), clientMac, log = HaLowLog::line)
     // the phone's own IPv4 host on the mesh: addressing from the profile, TAK's SA group joined
     val host = HostStack(clientMac, node::sendEthernet, log = HaLowLog::line)
-    node.ethernetSink = host::onEthernet
     host.ipSink = { packet -> packetSink?.invoke(packet) }
     val r = Run(profile, vif, node, host, socket, conf)
+    // IPv6 goes to the node-side stack (alfred), everything else to the IPv4 host
+    node.ethernetSink = { f ->
+      if (f.size >= Inet.ETH_HLEN && Inet.u16(f, 12) == Ipv6Host.ETH_IPV6) r.ipv6.onFrame(f) else host.onEthernet(f)
+    }
+    r.alfred.identity = { nodeRecord(r) }
+    r.alfred.start()
     vif.onPowerApplied = { dbm -> r.appliedTxDbm = dbm }
     // the groups the settings say to carry (TAK's by default): joined on the mesh so the nodes
     // forward them to us, and handed to the VPN for the apps (see MeshRouter.meshGroups)
@@ -526,6 +545,7 @@ object MeshController {
           r.host.startDhcp()
         }
         r.host.tick()
+        nodeTick(r)
         // A lease taken before the gateway had announced itself may be from a node with no uplink: once the gateway
         // is known, ask again through it (the old address stays in use until the answer comes).
         val viaGateway = (r.node.counters["dhcp.gw.tx"]?.get() ?: 0L) > 0
@@ -543,6 +563,50 @@ object MeshController {
         }
       }
     }
+  }
+
+  /** Once a second: the IPv6 side and alfred (what the other nodes publish is asked for, our own is pushed if turned on). */
+  private fun nodeTick(r: Run) {
+    val now = System.currentTimeMillis()
+    if (now - r.lastNodeTickMs < 1000) return
+    r.lastNodeTickMs = now
+    val publish = NodeSettings.publish
+    r.alfred.publishing = publish
+    r.ipv6.tick()
+    // tell the neighbours who has our IPv6 address, as a Linux node does on joining; only a node that publishes needs to
+    if (publish && now - r.lastAnnounceMs >= 30_000) {
+      r.lastAnnounceMs = now
+      r.ipv6.announce()
+    }
+    r.alfred.tick()
+    if (now - r.lastNodeLogMs >= 60_000) {
+      r.lastNodeLogMs = now
+      HaLowLog.line("mesh: ${r.ipv6.describe()} ${r.alfred.describe()}")
+      r.alfred.dump().forEach(HaLowLog::line)
+    }
+  }
+
+  /** What this phone publishes about itself as a node; null until it has an address on the mesh. */
+  private fun nodeRecord(r: Run): NodeRecord? {
+    val ip = r.host.ip.takeIf { it != 0 }?.let(Inet::ipString) ?: return null
+    val mac = NodeAddressing.macText(r.host.mac)
+    return NodeRecord(mac = mac, hostname = "openroute-" + mac.takeLast(5).replace(":", ""), ipaddr = ip)
+  }
+
+  /** Publish this phone's node record to the mesh (or stop), and remember the choice. */
+  fun setPublishing(on: Boolean) {
+    NodeSettings.publish = on
+    HaLowLog.line("mesh: publishing this phone as a node is ${if (on) "on" else "off"}")
+  }
+
+  /** The other nodes' records as the phone knows them, to the log. Returns null on success, else why not. */
+  fun logNodes(): String? {
+    val r = run ?: return "The mesh is not running."
+    r.commands.trySend {
+      HaLowLog.line("mesh: ${r.ipv6.describe()} ${r.alfred.describe()}")
+      r.alfred.dump().forEach(HaLowLog::line)
+    }
+    return null
   }
 
   private fun runCommand(c: () -> Unit) {
@@ -633,6 +697,8 @@ object MeshController {
                   r.node.describe() +
                   " " +
                   r.host.describe() +
+                  " " +
+                  r.alfred.describe() +
                   (r.gateway?.let { " " + it.describe() } ?: ""),
               r.peers.sorted(),
               address = r.host.ip.takeIf { it != 0 }?.let(Inet::ipString),

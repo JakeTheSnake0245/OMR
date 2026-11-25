@@ -69,6 +69,10 @@ class Ipv6Host(
 
     private fun count(name: String) = counters.computeIfAbsent(name) { java.util.concurrent.atomic.AtomicLong() }.incrementAndGet()
 
+    /** One line of what has been seen and sent, for the status line and the log. */
+    fun describe(): String =
+        "ip6[${text(linkLocal)} " + counters.entries.sortedBy { it.key }.joinToString(" ") { "${it.key}=${it.value.get()}" } + "]"
+
     @Synchronized
     fun listen(port: Int, handler: UdpHandler) { listeners[port] = handler }
 
