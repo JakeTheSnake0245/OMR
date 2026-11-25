@@ -347,10 +347,11 @@ object MeshController {
     val bw = r.profile.opBwMhz
     val now = System.currentTimeMillis()
     val v = PowerGuard.verdict(Math.floor(applied).toInt(), TxPowerStore.cap(bw), now, TxPowerStore.hangs(bw))
-    if (v.steppedDown && v.cap != null) {
-      TxPowerStore.setCap(bw, v.cap)
+    val lowered = v.cap
+    if (v.steppedDown && lowered != null) {
+      TxPowerStore.setCap(bw, lowered)
       TxPowerStore.clearHangs(bw) // what happens at the new level starts a new record
-      return "it hung again at $applied dBm within 6 hours: holding it to ${v.cap} dBm from now on"
+      return "it hung again at $applied dBm within 6 hours: holding it to $lowered dBm from now on"
     }
     TxPowerStore.recordHang(bw, now)
     return "it hung at $applied dBm; if it hangs again within 6 hours the power is lowered one step"
