@@ -56,6 +56,8 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
+import com.openmanet.halow.NodePosition
+import com.openmanet.halow.NodeSettings
 import com.tailscale.ipn.R
 import com.tailscale.ipn.mesh.MeshProbe
 import com.tailscale.ipn.mesh.MeshRouter
@@ -156,6 +158,15 @@ fun MeshView(
   val locationPermission =
       rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         if (granted) wifiChoices = scanWifi(context)
+      }
+  // The switch that shares this phone's position with the mesh's other nodes: on only once Android has allowed it
+  var sharePosition by remember {
+    mutableStateOf(NodeSettings.sharePosition && NodePosition.hasPermission(context))
+  }
+  val positionPermission =
+      rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        sharePosition = granted
+        NodeSettings.sharePosition = granted
       }
 
   Scaffold(topBar = { Header(R.string.mesh_title, onBack = onBack) }) { innerPadding ->
@@ -361,6 +372,22 @@ fun MeshView(
                 onToggle = {
                   localVpn = it
                   save { putBoolean(MeshRouter.KEY_LOCAL_VPN, it) }
+                },
+            )
+            Setting.Switch(
+                R.string.mesh_share_position,
+                subtitle = stringResource(R.string.mesh_share_position_subtitle),
+                isOn = sharePosition,
+                onToggle = { on ->
+                  if (!on) {
+                    sharePosition = false
+                    NodeSettings.sharePosition = false
+                  } else if (NodePosition.hasPermission(context)) {
+                    sharePosition = true
+                    NodeSettings.sharePosition = true
+                  } else {
+                    positionPermission.launch(Manifest.permission.ACCESS_FINE_LOCATION)
+                  }
                 },
             )
             ButtonRow {

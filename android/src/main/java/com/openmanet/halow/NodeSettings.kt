@@ -25,4 +25,21 @@ object NodeSettings {
         prefs().edit().putBoolean("publish", v).apply()
       } catch (_: Exception) {}
     }
+
+  /**
+   * Whether the published node record carries this phone's position. Off until the person turns it on (Mesh page), which
+   * is also where Android asks for location access; see [NodePosition].
+   */
+  var sharePosition: Boolean
+    get() =
+        try {
+          prefs().getBoolean("share_position", false)
+        } catch (_: Exception) {
+          false
+        }
+    set(v) {
+      try {
+        prefs().edit().putBoolean("share_position", v).apply()
+      } catch (_: Exception) {}
+    }
 }

@@ -592,7 +592,12 @@ object MeshController {
   private fun nodeRecord(r: Run): NodeRecord? {
     val ip = r.host.ip.takeIf { it != 0 }?.let(Inet::ipString) ?: return null
     val mac = NodeAddressing.macText(r.host.mac)
-    return NodeRecord(mac = mac, hostname = "openroute-" + mac.takeLast(5).replace(":", ""), ipaddr = ip)
+    return NodeRecord(
+        mac = mac,
+        hostname = "openroute-" + mac.takeLast(5).replace(":", ""),
+        ipaddr = ip,
+        position = NodePosition.current(),
+    )
   }
 
   /** Publish this phone's node record to the mesh (or stop), and remember the choice. */

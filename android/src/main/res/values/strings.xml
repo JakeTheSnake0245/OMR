@@ -449,6 +449,8 @@
     <string name="mesh_advanced">Advanced settings</string>
     <string name="mesh_advanced_subtitle">Subnets, multicast groups, gateway, uplink, offline map, always-on VPN</string>
     <string name="mesh_advanced_hide">Tap to hide</string>
+    <string name="mesh_share_position">Share my position with the mesh</string>
+    <string name="mesh_share_position_subtitle">The other OpenMANET nodes show this phone on their map, as they do each other. Uses the position your phone already has; off by default.</string>
     <string name="mesh_local_vpn">Work without the tailnet</string>
     <string name="mesh_local_vpn_subtitle">Apps like ATAK reach the mesh through a VPN. This keeps it up when the tailnet is offline or signed out.</string>
     <string name="mesh_uplink_header">Mesh uplink</string>
