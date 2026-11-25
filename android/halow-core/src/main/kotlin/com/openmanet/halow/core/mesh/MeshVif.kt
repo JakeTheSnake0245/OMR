@@ -524,6 +524,7 @@ class MeshVif(
     /** Rate control for the unicast data frames (see [RateControl]); one per operating width. */
     private val rates by lazy { RateControl(channel.opBwMhz) }
     @Volatile private var statusLogged = 0
+    @Volatile private var lastRateLogMs = 0L
 
     /** What each neighbour's rate is at now, for the diagnostics line. */
     fun rateSummary(): String = rates.describe()
@@ -533,32 +534,47 @@ class MeshVif(
      * missing-block-ack bitmaps (u8 each), then four (rate code u32, tries u8) pairs, packed. Not acknowledged when
      * the NO_ACK flag is set. The first few are logged so the reading can be checked against the air.
      */
-    private fun onTxStatus(header: SkbHeader) {
-        val u = header.union
-        if (u.size < 32) return
-        fun le32(o: Int) = (u[o].toInt() and 0xFF) or ((u[o + 1].toInt() and 0xFF) shl 8) or ((u[o + 2].toInt() and 0xFF) shl 16) or ((u[o + 3].toInt() and 0xFF) shl 24)
+    private fun onTxStatus(header: SkbHeader, skb: ByteArray) {
+        // the status packet's payload is an array of 32-byte entries (skbq.c morse_skbq_tx_status_process: count = len / 32)
+        var o = header.payloadOffset
+        val end = minOf(o + header.len, skb.size)
+        while (o + TX_STATUS_SIZE <= end) {
+            onTxStatusEntry(skb, o)
+            o += TX_STATUS_SIZE
+        }
+    }
+
+    private fun onTxStatusEntry(b: ByteArray, o: Int) {
+        fun le32(p: Int) = (b[o + p].toInt() and 0xFF) or ((b[o + p + 1].toInt() and 0xFF) shl 8) or ((b[o + p + 2].toInt() and 0xFF) shl 16) or ((b[o + p + 3].toInt() and 0xFF) shl 24)
         val flags = le32(0)
         val pktId = le32(4)
+        val chan = b[o + 9].toInt() and 0xFF
         val used = ArrayList<RateControl.Used>(4)
         for (i in 0 until 4) {
             val code = le32(12 + 5 * i)
-            val tries = u[16 + 5 * i].toInt() and 0xFF
+            val tries = b[o + 16 + 5 * i].toInt() and 0xFF
             if (tries > 0) used += RateControl.Used(RateControl.mcsOf(code), tries)
         }
-        if (pktId == 0) return // a beacon or a management frame: not one of ours to adapt on
-        val acked = flags and TxFlags.NO_ACK == 0
-        if (statusLogged < 16) {
+        if (pktId == 0 || chan != SkbChan.DATA) return // a beacon, a management frame or a group frame: not one to adapt on
+        if (statusLogged < 24) {
             statusLogged++
-            log("mesh: tx status pkt=$pktId flags=0x%x acked=$acked rates=${used.joinToString(",") { "MCS${it.mcs}x${it.tries}" }}".format(flags))
+            log("mesh: tx status pkt=$pktId flags=0x%x rates=${used.joinToString(",") { "MCS${it.mcs}x${it.tries}" }}".format(flags))
         }
-        rates.onStatus(pktId, acked, used)
+        val now = nowMs()
+        if (now - lastRateLogMs >= RATE_LOG_EVERY_MS) {
+            lastRateLogMs = now
+            log("mesh: rates ${rates.describe()}")
+        }
+        // a frame the chip dropped without sending (page invalid, duty cycle) or bounced for power save says nothing about the rate
+        if (flags and (TX_STATUS_PS_FILTERED or TX_STATUS_PAGE_INVALID or TX_STATUS_DUTY_CYCLE_CANT_SEND) != 0) return
+        rates.onStatus(pktId, flags and TxFlags.NO_ACK == 0, used)
     }
 
     // --- RX -----------------------------------------------------------------------------------------------
 
     /** Plug into `CommandChannel.onDataFrame`. */
     fun onRx(queue: Int, header: SkbHeader, skb: ByteArray) {
-        if (queue == Yaps.TX_STATUS_Q) { stats.txStatus.incrementAndGet(); onTxStatus(header); return }
+        if (queue == Yaps.TX_STATUS_Q) { stats.txStatus.incrementAndGet(); onTxStatus(header, skb); return }
         if (queue != Yaps.RX_Q) return
         if (header.channel != SkbChan.DATA && header.channel != SkbChan.NDP_FRAMES && header.channel != SkbChan.MGMT) return
         val end = header.payloadOffset + header.len
@@ -680,6 +696,13 @@ class MeshVif(
     companion object {
         private val KIND_NAMES = arrayOf("mgmt", "ctl", "data", "ext")
         private const val DATA_TRACE_LIMIT = 12
+
+        /** sizeof(struct morse_skb_tx_status), and the status flags that say the frame never reached the air (skb_header.h). */
+        private const val TX_STATUS_SIZE = 32
+        private const val RATE_LOG_EVERY_MS = 20_000L
+        private const val TX_STATUS_PS_FILTERED = 1 shl 15
+        private const val TX_STATUS_PAGE_INVALID = 1 shl 17
+        private const val TX_STATUS_DUTY_CYCLE_CANT_SEND = 1 shl 19
         private const val MAX_AID = 2007
 
         // wpa_supplicant's enum mesh_plink_state (common/defs.h)

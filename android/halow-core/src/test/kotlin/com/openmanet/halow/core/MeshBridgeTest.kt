@@ -151,6 +151,49 @@ class MeshBridgeTest {
         assertEquals(0, sup.request(Bridge.REQ_SET_MESH_CONFIG, le(id.length.toByte(), id.toByteArray(), 0.toByte(), 20.toByte())).first)
     }
 
+    /** A TX status packet as the chip sends it: a header and an array of 32-byte entries (flags, pkt_id, tid, channel, 2 bytes, 4 x (rate code, tries)). */
+    private fun txStatusPacket(entries: List<Triple<Int, Int, List<Pair<Int, Int>>>>): Pair<SkbHeader, ByteArray> {
+        val payload = ByteArray(32 * entries.size)
+        entries.forEachIndexed { i, (flags, pktId, rates) ->
+            val o = 32 * i
+            MorseUsbCommand.putLe32(payload, o, flags)
+            MorseUsbCommand.putLe32(payload, o + 4, pktId)
+            payload[o + 9] = SkbChan.DATA.toByte()
+            rates.forEachIndexed { r, (mcs, tries) ->
+                MorseUsbCommand.putLe32(payload, o + 12 + 5 * r, (mcs shl 4) or (1 shl 11) or 1) // 2 MHz, short preamble
+                payload[o + 16 + 5 * r] = tries.toByte()
+            }
+        }
+        val header = SkbHeader(SkbHeader.SYNC, SkbChan.TX_STATUS, payload.size, 0, 0, ByteArray(32))
+        return header to (header.encode() + payload)
+    }
+
+    @Test
+    fun `a TX status packet teaches the rate control, however many entries it holds`() {
+        val rig = Rig(); val sup = Supplicant(rig.vif)
+        startMesh(rig, sup)
+        assertEquals(0, setKey(sup, 3, bcast, 1, flagGroupTxDefault, ownGtk))
+        assertEquals(0, setKey(sup, 3, peer, 0, flagPairwise, peerPtk))
+        assertEquals(0, setKey(sup, 3, peer, 1, flagGroupRx, peerGtk))
+        assertEquals("", rig.vif.rateSummary(), "nothing sent to anyone yet")
+        fun sentId(): Int = MorseUsbCommand.getLe32(SkbHeader.parse(rig.chip.packetsReceived.last { it.first == Yaps.TX_Q }.second).union, 4)
+        assertTrue(rig.vif.sendData(peer, 0x4305, byteArrayOf(1)))
+        val a = sentId()
+        assertTrue(rig.vif.sendData(peer, 0x4305, byteArrayOf(2)))
+        val b = sentId()
+        assertTrue(a != 0 && b != 0 && a != b)
+        // one packet, two entries: the first frame got through on its first rate, the second never did
+        val (h, skb) = txStatusPacket(listOf(Triple(0, a, listOf(7 to 1)), Triple(1, b, listOf(7 to 2, 0 to 4))))
+        rig.vif.onRx(Yaps.TX_STATUS_Q, h, skb)
+        assertEquals(1L, rig.vif.stats.txStatus.get(), "one status packet")
+        assertTrue(rig.vif.rateSummary().contains("50%ok"), "one acknowledged, one not: ${rig.vif.rateSummary()}")
+        // an entry for a management frame (channel not data) and one for an id we never sent are ignored without harm
+        val mgmt = ByteArray(32).also { MorseUsbCommand.putLe32(it, 4, a + 1000); it[9] = SkbChan.MGMT.toByte() }
+        rig.vif.onRx(Yaps.TX_STATUS_Q, SkbHeader(SkbHeader.SYNC, SkbChan.TX_STATUS, 32, 0, 0, ByteArray(32)), SkbHeader(SkbHeader.SYNC, SkbChan.TX_STATUS, 32, 0, 0, ByteArray(32)).encode() + mgmt)
+        assertTrue(rig.vif.rateSummary().contains("50%ok"))
+        sup.close()
+    }
+
     // The S21 case: a test at 10 dBm left the firmware at 10, SET_CHANNEL kept answering 10, and the app took that for the
     // radio's limit and offered nothing above it, on both phones, until the limit was read from what the firmware applies.
     @Test
