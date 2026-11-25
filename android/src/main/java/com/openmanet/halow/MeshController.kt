@@ -440,7 +440,36 @@ object MeshController {
    * radio's receive thread.
    */
   private suspend fun batman(r: Run) {
-    while (scope.isActive && !r.stopping && run === r) {
+    // One round of the loop below is a step. A step that throws (a short USB transfer, a malformed frame) used to end the
+    // whole loop without a word, leaving a mesh that looked up and did nothing until the app was restarted. A single
+    // failure is logged and the loop goes on; failures that keep coming, or a loop that ends on its own, stop the mesh
+    // so that it starts again by itself (fail: see AutoStart).
+    var failures = 0
+    try {
+      while (scope.isActive && !r.stopping && run === r) {
+        try {
+          batmanStep(r)
+          failures = 0
+        } catch (e: kotlinx.coroutines.CancellationException) {
+          throw e
+        } catch (e: Exception) {
+          failures++
+          HaLowLog.line("mesh: loop error ($failures in a row): ${e.message ?: e}")
+          if (e is MorseUsbException) HaLow.onBusError(e.message ?: e.toString())
+          if (failures >= 5) {
+            fail(r, "the mesh loop keeps failing: ${e.message ?: e}")
+            return
+          }
+          delay(200)
+        }
+      }
+    } finally {
+      r.frames.close()
+    }
+  }
+
+  private suspend fun batmanStep(r: Run) {
+    if (scope.isActive && !r.stopping && run === r) {
       // Wake for whichever comes first, so a packet from the phone's apps is not held up waiting
       // for radio frames (and the other way round); the 50 ms is only the timer tick.
       withTimeoutOrNull(50) {
@@ -514,7 +543,6 @@ object MeshController {
         }
       }
     }
-    r.frames.close()
   }
 
   private fun runCommand(c: () -> Unit) {

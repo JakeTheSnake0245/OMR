@@ -828,6 +828,10 @@ object HaLow {
   }
 
   private suspend fun boot() {
+    // Booting the firmware again takes the mesh interface with it. Stop the mesh cleanly first, exactly as when the
+    // radio hangs: it starts again by itself once the radio is running (see AutoStart). Without this "Restart radio"
+    // left a mesh that thought it was running on an interface the chip no longer had: dead until the app was restarted.
+    MeshController.onRadioLost()
     opLock.withLock {
       val s = session
       if (s == null) {
