@@ -191,6 +191,9 @@ fun OpsDashboard(
             },
         detail =
             when {
+              // the mesh gateway is the only way out and the tailnet still does not come up through it
+              mesh.uplinkActive && state != Ipn.State.Running ->
+                  stringResource(R.string.dash_gateway_no_tailnet)
               mesh.rescueActive -> stringResource(R.string.dash_rescue_active)
               mesh.internet == "none" -> stringResource(R.string.dash_no_internet)
               internetDown -> mesh.internet.replaceFirstChar { it.uppercase() }
@@ -199,6 +202,7 @@ fun OpsDashboard(
         color =
             when {
               internetDown -> statusRed
+              mesh.uplinkActive && state != Ipn.State.Running -> statusAmber
               mesh.rescueActive -> statusAmber
               else -> statusGreen
             },

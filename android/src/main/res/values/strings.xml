@@ -488,6 +488,7 @@
     <string name="dash_sum_radio_starting">Starting the radio…</string>
     <string name="dash_sum_joining">Joining the mesh…</string>
     <string name="dash_mesh_self_assigned">own address, no DHCP server</string>
+    <string name="dash_gateway_no_tailnet">The mesh gateway is the way out, but the tailnet server is not answering through it. Check that the base station has internet.</string>
     <string name="dash_sum_tailnet_on">Tailnet connected</string>
     <string name="dash_sum_tailnet_off">Tailnet offline</string>
     <plurals name="dash_sum_nodes">

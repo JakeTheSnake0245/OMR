@@ -753,6 +753,10 @@ object HaLow {
       return
     }
     HaLowLog.line("radio: restarting it in ${wait / 1000} s (attempt ${recovery.attempts})")
+    if (recovery.patient) {
+      // the quick tries are used up; nobody has to do anything, it keeps trying (a replug may still help)
+      setStatus(Phase.FAILED, "The radio is not answering", "Trying again every ${wait / 60_000} minutes. Replugging the dongle may help.")
+    }
     recoveryJob =
         scope.launch {
           delay(wait)

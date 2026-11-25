@@ -16,11 +16,24 @@ class RadioRecoveryTest {
     }
 
     @Test
-    fun `it gives up after the limit and asks for a replug`() {
-        val r = RadioRecovery(maxAttempts = 3)
+    fun `with no patient phase it gives up after the limit and asks for a replug`() {
+        val r = RadioRecovery(maxAttempts = 3, patientMs = 0)
         repeat(3) { assertEquals(true, r.nextDelayMs() != null) }
         assertNull(r.nextDelayMs())
         assertNull(r.nextDelayMs())
+        assertFalse(r.patient)
+    }
+
+    @Test
+    fun `by default it never gives up and after the quick tries it tries every five minutes`() {
+        val r = RadioRecovery()
+        assertFalse(r.patient)
+        repeat(40) { assertTrue(r.nextDelayMs()!! <= 30_000) }
+        assertTrue(r.patient)
+        repeat(100) { assertEquals(300_000L, r.nextDelayMs()) }
+        r.reset() // a restarted radio that stays up starts over with the quick tries
+        assertFalse(r.patient)
+        assertEquals(2_000L, r.nextDelayMs())
     }
 
     @Test
