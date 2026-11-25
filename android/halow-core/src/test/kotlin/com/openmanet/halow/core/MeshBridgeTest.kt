@@ -24,10 +24,12 @@ import com.openmanet.halow.core.mesh.MeshData
 import com.openmanet.halow.core.mesh.MeshVif
 import com.openmanet.halow.core.mesh.WpasBridgeServer
 import com.openmanet.halow.core.profile.MeshProfile
+import com.openmanet.halow.core.profile.TxPower
 import com.openmanet.halow.core.s1g.S1gCapabilities
 import com.openmanet.halow.core.usb.EndpointMapResult
 import com.openmanet.halow.core.usb.EndpointMapper
 import com.openmanet.halow.core.usb.MorseBus
+import com.openmanet.halow.core.usb.MorseUsbCommand
 import com.openmanet.halow.core.yaps.SkbChan
 import com.openmanet.halow.core.yaps.SkbHeader
 import com.openmanet.halow.core.yaps.Yaps
@@ -147,6 +149,43 @@ class MeshBridgeTest {
         assertEquals(0, sup.request(Bridge.REQ_SET_MESH_DYNAMIC_PEERING, le(0.toByte(), 5.toByte(), 60)).first)
         val id = rig.resolved.profile.meshId
         assertEquals(0, sup.request(Bridge.REQ_SET_MESH_CONFIG, le(id.length.toByte(), id.toByteArray(), 0.toByte(), 20.toByte())).first)
+    }
+
+    // The S21 case: a test at 10 dBm left the firmware at 10, SET_CHANNEL kept answering 10, and the app took that for the
+    // radio's limit and offered nothing above it, on both phones, until the limit was read from what the firmware applies.
+    @Test
+    fun `the radio's limit is what the firmware applies for the chip's rating, not what it said to the channel`() {
+        val rig = Rig(); val sup = Supplicant(rig.vif)
+        rig.chip.txPowerQdbm = 40    // 10 dBm, left over from an earlier setting
+        rig.chip.maxTxPowerQdbm = 96 // the board's limit here: 24.0 dBm
+        var learned: Double? = null
+        rig.vif.onChannelPower = { learned = it }
+        startMesh(rig, sup)
+        assertEquals(24.0, learned, "the limit the app learns")
+        assertEquals(96, rig.chip.txPowerQdbm, "no setting in the profile means the maximum, so the leftover 10 dBm is undone")
+    }
+
+    @Test
+    fun `a power in the profile goes on after the limit is read, and the limit stays the radio's`() {
+        val rig = Rig(TestProfiles.hd01().copy(txPowerDbm = 18)); val sup = Supplicant(rig.vif)
+        rig.chip.maxTxPowerQdbm = 96
+        var learned: Double? = null
+        rig.vif.onChannelPower = { learned = it }
+        startMesh(rig, sup)
+        assertEquals(24.0, learned)
+        assertEquals(72, rig.chip.txPowerQdbm, "18 dBm applied")
+        val power = rig.chip.commandsSeen.filter { it.messageId == Cmd.SET_TXPOWER }.map { MorseUsbCommand.getLe32(it.body, 0) }
+        assertEquals(listOf(TxPower.CHIP_MAX_DBM * 4, 72), power, "the rating is asked for first, then the profile's power, before the mesh starts")
+        val cmds = rig.chip.commandsSeen.map { it.messageId }
+        assertTrue(cmds.lastIndexOf(Cmd.SET_TXPOWER) < cmds.indexOf(CmdIds.BSS_BEACON_CONFIG), "nothing is beaconed at the probe power")
+    }
+
+    @Test
+    fun `a power above what the radio does is cut to the limit`() {
+        val rig = Rig(TestProfiles.hd01().copy(txPowerDbm = 26)); val sup = Supplicant(rig.vif)
+        rig.chip.maxTxPowerQdbm = 96
+        startMesh(rig, sup)
+        assertEquals(96, rig.chip.txPowerQdbm, "26 asked, 24 applied")
     }
 
     @Test

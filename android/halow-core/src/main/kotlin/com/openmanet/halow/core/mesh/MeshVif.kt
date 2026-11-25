@@ -31,6 +31,7 @@ import com.openmanet.halow.core.hostif.setStaState
 import com.openmanet.halow.core.hostif.setTxPower
 import com.openmanet.halow.core.hostif.softMacStart
 import com.openmanet.halow.core.profile.ResolvedMeshProfile
+import com.openmanet.halow.core.profile.TxPower
 import com.openmanet.halow.core.s1g.S1gCapabilities
 import com.openmanet.halow.core.s1g.S1gCapabilityOptions
 import com.openmanet.halow.core.s1g.S1gOperation
@@ -254,8 +255,16 @@ class MeshVif(
         hw.onBeaconIrq = { v -> if (v == vifId) onBeaconIrq() }
         hw.beaconIrqEnable(id, true) // morse_beacon_init at add_interface
         val set = cmds.setChannel(channel.freqKhz * 1000, channel.opBwMhz, channel.primBwMhz, channel.prim1MhzIdx)
-        log("mesh: vif $id on $channel, tx power ${set.txPowerDbm} dBm")
-        runCatching { onChannelPower?.invoke(set.txPowerDbm) }
+        // The SET_CHANNEL answer is the power the firmware has *now*, and the firmware keeps the last SET_TXPOWER it was
+        // given across a mesh restart: after a test at 10 dBm it answers 10 for every channel until the dongle is power
+        // cycled. That is not the radio's limit, so it is only logged. The limit is what the firmware applies when asked
+        // for the chip's rating: it takes the request down to what the calibration file and the country allow for this
+        // channel (24.0 on US channel 46 at 2 MHz, whatever was asked). Nothing has been transmitted yet, and the
+        // profile's own setting goes on straight after, so the probe never reaches the air. With no setting in the
+        // profile ("maximum") the radio is left at the limit, which also undoes a leftover lower power.
+        val limit = runCatching { cmds.setTxPower(TxPower.CHIP_MAX_DBM) }.getOrNull()
+        log("mesh: vif $id on $channel, tx power was ${set.txPowerDbm} dBm, this radio allows up to ${limit ?: "an unknown"} dBm here")
+        limit?.let { runCatching { onChannelPower?.invoke(it) } }
         p.txPowerDbm?.let { dbm ->
             val applied = cmds.setTxPower(dbm) // morse_mac_set_txpower
             log("mesh: tx power set to $applied dBm (profile asked for $dbm)")

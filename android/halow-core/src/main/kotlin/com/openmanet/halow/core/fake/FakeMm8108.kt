@@ -68,7 +68,13 @@ class FakeMm8108(
     /** Send the next response with a corrupted checksum. */
     var corruptNextResponse = false
     var nextVif = 0
+    /**
+     * The power the firmware has now, in qdBm. Like the real firmware it keeps the last SET_TXPOWER across a channel
+     * change and answers SET_CHANNEL with it, so a test can leave a low power behind.
+     */
     var txPowerQdbm = 108 // 27 dBm
+    /** The most the firmware will apply here (what its calibration file and the country allow): SET_TXPOWER is cut to it. */
+    var maxTxPowerQdbm = 108
     /** What GET_CAPABILITIES reports; the default is a typical 8 MHz-capable single-stream MM81xx. */
     var capabilities = com.openmanet.halow.core.s1g.ChipCapabilities.of(
         com.openmanet.halow.core.s1g.Cap.MHZ_2, com.openmanet.halow.core.s1g.Cap.MHZ_4, com.openmanet.halow.core.s1g.Cap.MHZ_8,
@@ -356,7 +362,11 @@ class FakeMm8108(
             Cmd.HEALTH_CHECK -> 0 to ByteArray(0)
             Cmd.ADD_INTERFACE -> { nextVif++; 0 to ByteArray(0) }
             Cmd.REMOVE_INTERFACE -> 0 to ByteArray(0)
-            Cmd.SET_CHANNEL -> 0 to le32(txPowerQdbm) // power the firmware applied, in qdBm
+            Cmd.SET_CHANNEL -> 0 to le32(txPowerQdbm) // power the firmware has now, in qdBm
+            Cmd.SET_TXPOWER -> { // applies the request cut to the limit and says what it applied, in qdBm
+                txPowerQdbm = minOf(MorseUsbCommand.getLe32(body, 0), maxTxPowerQdbm)
+                0 to le32(txPowerQdbm)
+            }
             Cmd.GET_CAPABILITIES -> 0 to capabilities.let { c ->
                 c.flags.fold(ByteArray(0)) { a, w -> a + le32(w) } +
                     byteArrayOf(c.ampduMss.toByte(), c.beamformeeStsCapability.toByte(), c.numberSoundingDimensions.toByte(),
