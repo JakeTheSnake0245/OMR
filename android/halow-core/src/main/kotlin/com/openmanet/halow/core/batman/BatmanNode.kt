@@ -487,6 +487,42 @@ class BatmanNode(
     @Synchronized
     fun clientsOf(origMac: String): List<String> = originators[origMac]?.clients?.clientMacs() ?: emptyList()
 
+    /** What this node knows about one other node on the mesh, read at one moment (see [snapshot]). */
+    class OriginatorInfo(
+        /** The node's radio-side address (its originator MAC). */
+        val mac: String,
+        /** A radio neighbour we hear directly (otherwise the traffic goes through another node). */
+        val direct: Boolean,
+        /** The best path's throughput estimate in kbit/s (0 if there is no usable path now). */
+        val throughputKbps: Int,
+        /** Milliseconds since this node was last heard from (its originator messages come every second). */
+        val silentMs: Long,
+        /** The client (bat0) addresses it has announced: its own address on the mesh is behind one of these. */
+        val clients: List<String>,
+        val isGateway: Boolean,
+    )
+
+    /** Every other node we know of, for the Network screens. Read-only and safe to call from any thread. */
+    @Synchronized
+    fun snapshot(): List<OriginatorInfo> {
+        val now = nowMs()
+        val gw = selectedGateway()?.let { Bat.macString(it.mac) }
+        return originators.values.map { o ->
+            val mac = Bat.macString(o.mac)
+            val best = bestNeighbour(o)
+            val direct = neighbours[mac]?.let { it.seenElp && now - it.lastSeen <= DIRECT_FRESH_MS } == true
+            val tp = best?.let { o.paths[Bat.macString(it)]?.throughput } ?: 0L
+            OriginatorInfo(
+                mac = mac,
+                direct = direct,
+                throughputKbps = (tp * 100).coerceAtMost(Int.MAX_VALUE.toLong()).toInt(),
+                silentMs = (now - o.lastSeen).coerceAtLeast(0),
+                clients = o.clients.clientMacs(),
+                isGateway = mac == gw,
+            )
+        }
+    }
+
     @Synchronized
     fun describe(): String =
         "batman[nbr=${neighbours.keys.joinToString(",").ifEmpty { "-" }} orig=${originators.size} " +
@@ -495,6 +531,9 @@ class BatmanNode(
 
     companion object {
         const val DEFAULT_THROUGHPUT = 10
+
+        /** A neighbour's link messages came within this long ago: it counts as heard directly. */
+        const val DIRECT_FRESH_MS = 5_000L
         const val ELP_INTERVAL_MS = 500L
         const val OGM_INTERVAL_MS = 1000L
         const val JITTER_MS = 20
