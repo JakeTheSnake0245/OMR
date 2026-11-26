@@ -122,9 +122,15 @@ fun SurveyView(onBack: () -> Unit) {
                   },
               ) { Text(stringResource(R.string.survey_use_channel, n.channel)) }
         }
-        val nets = SurveyAnalysis.networks(scans)
+        // a node close by is also heard on the channels beside its own: when the network was found on its own channel,
+        // those leaked copies are not listed as networks
+        val nets =
+            SurveyAnalysis.networks(scans, active.channel).filter {
+              finding !is SurveyAnalysis.Finding.OnYourChannel || it.meshId != active.meshId || it.channel == active.channel
+            }
         if (nets.isNotEmpty()) {
           Text(stringResource(R.string.survey_heard), style = MaterialTheme.typography.titleSmall)
+          Text(stringResource(R.string.survey_spill_note), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
           Column(Modifier.clip(RoundedCornerShape(12.dp)).background(MaterialTheme.colorScheme.surfaceContainer).padding(horizontal = 14.dp, vertical = 6.dp)) {
             nets.forEach { n ->
               Row(Modifier.fillMaxWidth().padding(vertical = 8.dp), horizontalArrangement = Arrangement.SpaceBetween) {
