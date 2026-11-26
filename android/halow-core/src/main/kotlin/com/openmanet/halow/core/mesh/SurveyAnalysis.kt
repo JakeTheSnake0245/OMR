@@ -33,21 +33,29 @@ object SurveyAnalysis {
 
     private class Obs(val channel: Int, val freqMhz: Double, val heard: Heard)
 
+    /** Signal strengths this close (dB) cannot tell which channel a node is on: a near node is heard about equally on its neighbours. */
+    const val AMBIGUOUS_DB = 6
+
     /**
-     * Every mesh network heard, strongest first. A node is counted on one channel only: the one it was strongest on (then the
-     * one with more frames). A near node is also heard, weaker, on the channels next to its own, and must not show up as a
-     * network there.
+     * Every mesh network heard, strongest first. A node is counted on one channel only. A near node is also heard on the
+     * channels next to its own (at close range about as strongly, since the receiver is overloaded), so the channel is the one
+     * it is strongest on, except that when several are within [AMBIGUOUS_DB] of the strongest, [prefer] (the profile's own
+     * channel) wins if it is one of them, and otherwise the one with more frames. A wrong "your network is on another channel"
+     * is worse than none, so a doubtful case is put on the channel the person already uses.
      */
-    fun networks(scans: List<ChannelScan>): List<Network> {
-        val best = HashMap<String, Obs>()
+    fun networks(scans: List<ChannelScan>, prefer: Int? = null): List<Network> {
+        val seen = HashMap<String, MutableList<Obs>>()
         for (s in scans) for (h in s.heard) {
             val id = h.meshId
             if (id.isNullOrEmpty()) continue
-            val key = id + "|" + h.source
-            val cur = best[key]
-            if (cur == null || h.rssi > cur.heard.rssi || (h.rssi == cur.heard.rssi && h.frames > cur.heard.frames)) best[key] = Obs(s.channel, s.freqMhz, h)
+            seen.getOrPut(id + "|" + h.source) { ArrayList() } += Obs(s.channel, s.freqMhz, h)
         }
-        return best.values.groupBy { it.heard.meshId!! to it.channel }.map { (k, obs) ->
+        val best = seen.values.map { obs ->
+            val top = obs.maxOf { it.heard.rssi }
+            val close = obs.filter { it.heard.rssi >= top - AMBIGUOUS_DB }
+            close.firstOrNull { it.channel == prefer } ?: close.maxWith(compareBy<Obs>({ it.heard.rssi }, { it.heard.frames }))
+        }
+        return best.groupBy { it.heard.meshId!! to it.channel }.map { (k, obs) ->
             Network(k.first, k.second, obs.first().freqMhz, obs.size, obs.maxOf { it.heard.rssi })
         }.sortedByDescending { it.strongestRssi }
     }
@@ -57,7 +65,7 @@ object SurveyAnalysis {
      * @param channel the channel the profile uses
      */
     fun diagnose(scans: List<ChannelScan>, meshId: String, channel: Int): Finding {
-        val nets = networks(scans)
+        val nets = networks(scans, channel)
         val mine = nets.filter { it.meshId == meshId }
         mine.firstOrNull { it.channel == channel }?.let { return Finding.OnYourChannel(it) }
         mine.firstOrNull()?.let { return Finding.Elsewhere(it) } // already strongest first

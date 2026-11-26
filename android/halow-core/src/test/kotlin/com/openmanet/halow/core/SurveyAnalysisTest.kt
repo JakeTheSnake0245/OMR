@@ -75,9 +75,31 @@ class SurveyAnalysisTest {
     }
 
     @Test
-    fun `equal strength is settled by the number of frames`() {
+    fun `equal strength is settled by the number of frames when nothing is preferred`() {
         val scans = listOf(scan(46, beacon("a", "openmanet", -24, 9)), scan(50, beacon("a", "openmanet", -24, 2)))
         assertEquals(listOf(46), SurveyAnalysis.networks(scans).map { it.channel })
+    }
+
+    @Test
+    fun `when the strength cannot tell, the profile's own channel wins (seen on the phones side by side)`() {
+        // both channels read -24 dBm and the other one even has more frames: it must NOT be offered as a switch
+        val scans = listOf(scan(46, beacon("a", "openmanet", -24, 2), beacon("b", "openmanet", -24, 2)), scan(50, beacon("a", "openmanet", -24, 9), beacon("b", "openmanet", -22, 9)))
+        assertEquals(listOf(46), SurveyAnalysis.networks(scans, prefer = 46).map { it.channel })
+        assertIs<Finding.OnYourChannel>(SurveyAnalysis.diagnose(scans, "openmanet", 46))
+    }
+
+    @Test
+    fun `a clearly stronger signal on another channel is still believed`() {
+        val scans = listOf(scan(46, beacon("a", "openmanet", -60, 3)), scan(50, beacon("a", "openmanet", -30, 9)))
+        assertEquals(50, assertIs<Finding.Elsewhere>(SurveyAnalysis.diagnose(scans, "openmanet", 46)).network.channel)
+    }
+
+    @Test
+    fun `just inside and just outside the doubtful range`() {
+        val inside = listOf(scan(46, beacon("a", "m", -36)), scan(50, beacon("a", "m", -30)))
+        val outside = listOf(scan(46, beacon("a", "m", -37)), scan(50, beacon("a", "m", -30)))
+        assertEquals(46, SurveyAnalysis.networks(inside, prefer = 46).single().channel)
+        assertEquals(50, SurveyAnalysis.networks(outside, prefer = 46).single().channel)
     }
 
     @Test
