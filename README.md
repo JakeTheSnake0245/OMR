@@ -29,7 +29,7 @@ OpenRoute turns an Android phone into a node of an OpenMANET mesh radio network.
 
 ## Install
 
-Get the signed APK and the how-to guide (PDF, with screenshots of every screen) from [Releases](../../releases/latest) and sideload the APK. Updates install over the top as long as they come from this repo's releases (same signing key).
+Get the signed APK and the how-to guide (PDF, with screenshots of every screen) from [Releases](../../releases/latest) (the guide is also in this repo: [docs/OpenRoute-how-to-guide.pdf](docs/OpenRoute-how-to-guide.pdf)) and sideload the APK. Updates install over the top as long as they come from this repo's releases (same signing key).
 
 Before installing on a new phone, check the download against the SHA-256 in the release notes, and the signing certificate against this fingerprint (`apksigner verify --print-certs OpenRoute-<version>.apk`):
 
