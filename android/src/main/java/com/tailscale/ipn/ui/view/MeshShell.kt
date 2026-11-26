@@ -172,6 +172,7 @@ private fun batteryPercent(context: Context): Int {
 /** The Tools tab: the screens that are used now and then, in one list. */
 @Composable
 fun ToolsView(
+    onSurvey: () -> Unit,
     onNodeGui: () -> Unit,
     onMeshSettings: () -> Unit,
     onHaLow: () -> Unit,
@@ -181,6 +182,7 @@ fun ToolsView(
     LazyColumn(modifier = Modifier.padding(inner)) {
       item("tools") {
         Lists.MutedHeader(stringResource(R.string.tools_header_mesh))
+        NavRow(stringResource(R.string.tools_survey), stringResource(R.string.tools_survey_sub), onSurvey)
         NavRow(stringResource(R.string.tools_mesh_settings), stringResource(R.string.tools_mesh_settings_sub), onMeshSettings)
         NavRow(stringResource(R.string.halow_title), stringResource(R.string.tools_dongle_sub), onHaLow)
         NavRow(stringResource(R.string.halow_nodes_title), stringResource(R.string.halow_nodes_subtitle), onNodeGui)

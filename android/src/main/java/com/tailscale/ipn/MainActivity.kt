@@ -91,6 +91,7 @@ import com.tailscale.ipn.ui.view.MeshView
 import com.tailscale.ipn.ui.view.NetworkView
 import com.tailscale.ipn.ui.view.RadioTabView
 import com.tailscale.ipn.ui.view.SetupView
+import com.tailscale.ipn.ui.view.SurveyView
 import com.tailscale.ipn.ui.view.ToolsView
 import com.tailscale.ipn.ui.view.MullvadExitNodePicker
 import com.tailscale.ipn.ui.view.MullvadExitNodePickerList
@@ -523,6 +524,7 @@ class MainActivity : ComponentActivity() {
                     onAdd = { navController.navigate("setup") },
                 )
               }
+              composable("survey") { SurveyView(onBack = { navController.popBackStack() }) }
               composable("setup") {
                 SetupView(
                     onDone = { navController.navigate("main") { popUpTo("main") { inclusive = false } } },
@@ -533,6 +535,7 @@ class MainActivity : ComponentActivity() {
               composable("network") { NetworkView(onOpenNode = { navController.navigate("halowNodes") }) }
               composable("tools") {
                 ToolsView(
+                    onSurvey = { navController.navigate("survey") },
                     onNodeGui = { navController.navigate("halowNodes") },
                     onMeshSettings = { navController.navigate("mesh") },
                     onHaLow = { navController.navigate("halow") },

@@ -626,6 +626,62 @@ object HaLow {
     }
   }
 
+  /**
+   * Listens on each channel of [country] at [bwMhz] in turn, [dwellMs] on each (longer than a beacon interval, 1 s), and
+   * reports what was heard on every one. The radio cannot be in the mesh meanwhile: the caller stops it first. Nothing is
+   * transmitted. [progress] gets (number so far, number in all, channel). Null if the radio is not running or the listening
+   * failed.
+   */
+  suspend fun survey(
+      country: String,
+      bwMhz: Int,
+      dwellMs: Long,
+      progress: (Int, Int, Int) -> Unit,
+  ): List<com.openmanet.halow.core.mesh.SurveyAnalysis.ChannelScan>? =
+      opLock.withLock {
+        val s = session
+        val cmds = s?.hw?.commands
+        if (s == null || cmds == null) return@withLock null
+        val mac = s.hw.extendedHostTable?.macAddress ?: byteArrayOf(2, 0, 0, 0, 0, 1)
+        val channels = com.openmanet.halow.core.s1g.S1gPlan.channels(country, bwMhz)
+        val scans = ArrayList<com.openmanet.halow.core.mesh.SurveyAnalysis.ChannelScan>()
+        val cap = java.util.concurrent.atomic.AtomicReference<MonitorCapture?>(null)
+        cmds.onDataFrame = { q, h, skb -> cap.get()?.onFrame(q, h, skb) }
+        try {
+          withContext(Dispatchers.IO) {
+            val vif = cmds.addInterface(mac, IfType.MON)
+            try {
+              channels.forEachIndexed { i, ch ->
+                progress(i + 1, channels.size, ch)
+                val khz = com.openmanet.halow.core.s1g.S1gPlan.classFor(country, bwMhz, ch)?.centreKhz(ch)
+                if (khz == null) return@forEachIndexed
+                val c = MonitorCapture(null, bwMhz)
+                cap.set(c)
+                val tuned = runCatching { cmds.setChannel(khz * 1000, bwMhz, bwMhz, 0) }
+                if (tuned.isSuccess) kotlinx.coroutines.delay(dwellMs)
+                else HaLowLog.line("survey: channel $ch refused (${tuned.exceptionOrNull()?.message})")
+                cap.set(null)
+                scans +=
+                    com.openmanet.halow.core.mesh.SurveyAnalysis.ChannelScan(
+                        ch,
+                        khz / 1000.0,
+                        c.heard().map { com.openmanet.halow.core.mesh.SurveyAnalysis.Heard(it.source, it.frames, it.lastRssi, it.meshId) },
+                    )
+              }
+            } finally {
+              runCatching { cmds.removeInterface(vif) }
+            }
+          }
+          HaLowLog.line("survey: ${scans.size} channels listened to, ${scans.sumOf { it.heard.size }} sources heard")
+          scans
+        } catch (e: Exception) {
+          HaLowLog.line("survey FAILED: ${e.message}")
+          null
+        } finally {
+          cmds.onDataFrame = null
+        }
+      }
+
   // --- flow --------------------------------------------------------------------------------
 
   private fun findDongle(): UsbDevice? =
