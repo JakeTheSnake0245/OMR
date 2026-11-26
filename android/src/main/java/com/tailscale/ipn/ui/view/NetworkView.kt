@@ -178,7 +178,10 @@ private fun GraphPane(mesh: MeshController.State, nodes: List<MeshNode>, selecte
         val r = (if (n.radioMac == selected) 17.dp else 13.dp).toPx()
         drawCircle(healthColor(n.health), r, o)
         if (n.radioMac == selected) drawCircle(onSurface, r + 3.dp.toPx(), o, style = Stroke(2.dp.toPx()))
-        text(measurer, n.name + if (n.isGateway) " ★" else "", Offset(o.x, o.y + r + 4.dp.toPx()), name, centered = true)
+        // the name goes beside its circle, on the side away from the middle, so it never sits on a link
+        val label = n.name + if (n.isGateway) " ★" else ""
+        if (o.x >= c.x) text(measurer, label, Offset(o.x + r + 8.dp.toPx(), o.y), name, centered = false, beside = true)
+        else text(measurer, label, Offset(o.x - r - 8.dp.toPx(), o.y), name, centered = false, leftOf = true, beside = true)
       }
       drawCircle(selfColor, 20.dp.toPx(), c)
       val inside = measurer.measure(selfLabel, TextStyle(fontSize = 11.sp, color = onSelf), maxLines = 1)
@@ -194,10 +197,18 @@ private fun DrawScope.text(
     style: TextStyle,
     centered: Boolean,
     backing: Color? = null,
+    /** Put the label to the left of [at] (ending there) instead of starting there, centred vertically on it. */
+    leftOf: Boolean = false,
+    beside: Boolean = false,
 ) {
   val layout = measurer.measure(s, style, maxLines = 1)
-  val x = if (centered) (at.x - layout.size.width / 2f).coerceIn(0f, size.width - layout.size.width) else at.x
-  val y = if (backing != null) at.y - layout.size.height / 2f else at.y // a backed label is centred on its point
+  val x =
+      when {
+        leftOf -> (at.x - layout.size.width).coerceAtLeast(0f)
+        centered -> (at.x - layout.size.width / 2f).coerceIn(0f, size.width - layout.size.width)
+        else -> at.x.coerceAtMost(size.width - layout.size.width)
+      }
+  val y = if (backing != null || beside) at.y - layout.size.height / 2f else at.y // centred on its point
   val top = Offset(x, y.coerceIn(0f, size.height - layout.size.height))
   if (backing != null) drawRect(backing, top - Offset(4f, 2f), androidx.compose.ui.geometry.Size(layout.size.width + 8f, layout.size.height + 4f))
   drawText(layout, topLeft = top)

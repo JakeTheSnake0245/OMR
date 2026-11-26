@@ -64,7 +64,7 @@ import kotlinx.coroutines.delay
 enum class MeshTab(val route: String, val label: Int, val icon: ImageVector) {
   STATUS("main", R.string.tab_status, TabIcons.status),
   NETWORK("network", R.string.tab_network, TabIcons.network),
-  RADIO("halowRadio", R.string.tab_radio, TabIcons.radio),
+  RADIO("radio", R.string.tab_radio, TabIcons.radio),
   TOOLS("tools", R.string.tab_tools, TabIcons.tools),
 }
 

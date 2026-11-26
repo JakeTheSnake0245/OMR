@@ -87,6 +87,7 @@ import com.tailscale.ipn.ui.view.ManagedByView
 import com.tailscale.ipn.ui.view.MeshShell
 import com.tailscale.ipn.ui.view.MeshView
 import com.tailscale.ipn.ui.view.NetworkView
+import com.tailscale.ipn.ui.view.RadioTabView
 import com.tailscale.ipn.ui.view.ToolsView
 import com.tailscale.ipn.ui.view.MullvadExitNodePicker
 import com.tailscale.ipn.ui.view.MullvadExitNodePickerList
@@ -510,6 +511,7 @@ class MainActivity : ComponentActivity() {
                     backTo("userSwitcher"),
                 )
               }
+              composable("radio") { RadioTabView(onEdit = { navController.navigate("halowRadio") }) }
               composable("network") { NetworkView(onOpenNode = { navController.navigate("halowNodes") }) }
               composable("tools") {
                 ToolsView(
