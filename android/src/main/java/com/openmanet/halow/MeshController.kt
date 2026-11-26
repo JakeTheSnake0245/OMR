@@ -8,6 +8,7 @@ import com.openmanet.halow.core.batman.BatmanNode
 import com.openmanet.halow.core.batman.MeshVifTransport
 import com.openmanet.halow.core.mesh.AutoStart
 import com.openmanet.halow.core.mesh.MeshData
+import com.openmanet.halow.core.mesh.MeshLinkStatus
 import com.openmanet.halow.core.mesh.MeshVif
 import com.openmanet.halow.core.mesh.WpasBridgeServer
 import com.openmanet.halow.core.net.Cot
@@ -75,6 +76,10 @@ object MeshController {
       val prefixLength: Int = 0,
       /** The address was chosen by the phone itself because no DHCP server answered (it keeps asking). */
       val selfAssigned: Boolean = false,
+      /** Nodes the mesh can reach right now, directly or through others (not just the ones the radio is linked to). */
+      val nodes: Int = 0,
+      /** What the mesh is doing in plain terms: off, starting, looking, no peers found, connected... (MeshLinkStatus). */
+      val kind: MeshLinkStatus.Kind = MeshLinkStatus.Kind.OFF,
   )
 
   /** Preference (in MeshRouter's file) that turns on the loopback TAK gateway, a fallback. */
@@ -146,6 +151,9 @@ object MeshController {
     var lastNodeTickMs = 0L
     var lastAnnounceMs = 0L
     var lastNodeLogMs = 0L
+
+    /** Since when the phone has had nobody in radio range and no node reachable (0: it has someone now). */
+    @Volatile var aloneSinceMs = 0L
 
     /**
      * Data frames from the radio. They arrive on the thread that holds the radio's queue lock, and
@@ -286,7 +294,7 @@ object MeshController {
     run = r
     startGateway(r)
     hw.commands?.onDataFrame = vif::onRx
-    _state.value = State(Phase.STARTING, profile.name, "starting wpa_supplicant")
+    _state.value = State(Phase.STARTING, profile.name, "starting wpa_supplicant", kind = MeshLinkStatus.Kind.STARTING)
     HaLowLog.line("mesh: starting '${profile.name}' (${resolved.channel})")
     scope.launch { serveBridge(r) }
     scope.launch { launchSupplicant(r) }
@@ -694,10 +702,30 @@ object MeshController {
       val up = r.vif.isRunning
       val cur = _state.value
       if (cur.phase == Phase.FAILED) return
+      // who is there: radios linked directly, and nodes the mesh can reach (also through others)
+      val now = System.currentTimeMillis()
+      val links = r.peers.size
+      val nodes = r.node.originatorMacs().size
+      if (up && links == 0 && nodes == 0) {
+        if (r.aloneSinceMs == 0L) r.aloneSinceMs = now
+      } else r.aloneSinceMs = 0L
+      val address = r.host.ip.takeIf { it != 0 }?.let(Inet::ipString)
+      val kind =
+          MeshLinkStatus.classify(
+              running = true,
+              failed = false,
+              joined = up,
+              radioLinks = links,
+              nodes = nodes,
+              hasAddress = address != null,
+              ownAddress = r.host.selfAssigned,
+              aloneMs = if (r.aloneSinceMs == 0L) 0L else now - r.aloneSinceMs,
+          )
       _state.value =
           State(
               if (up) Phase.RUNNING else Phase.STARTING,
               r.profile.name,
+              // the log and debug builds keep the radio's own words; people see `kind` (see MeshStatusText)
               if (up) "beaconing" else "waiting for the supplicant to join the mesh",
               r.vif.stats.toString() +
                   " rates[" + r.vif.rateSummary() + "] " +
@@ -708,9 +736,11 @@ object MeshController {
                   r.alfred.describe() +
                   (r.gateway?.let { " " + it.describe() } ?: ""),
               r.peers.sorted(),
-              address = r.host.ip.takeIf { it != 0 }?.let(Inet::ipString),
+              address = address,
               prefixLength = r.host.prefixLength,
               selfAssigned = r.host.selfAssigned,
+              nodes = nodes,
+              kind = kind,
           )
     }
   }
@@ -725,7 +755,7 @@ object MeshController {
     r.conf.delete()
     HaLow.runningHardware()?.commands?.onDataFrame = null
     synchronized(this) { if (run === r) run = null }
-    _state.value = State(Phase.FAILED, r.profile.name, why)
+    _state.value = State(Phase.FAILED, r.profile.name, why, kind = MeshLinkStatus.Kind.FAILED)
   }
 
   private fun binary() = File(App.get().applicationInfo.nativeLibraryDir, BINARY)

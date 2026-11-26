@@ -82,6 +82,17 @@ internal fun meshColor(s: MeshRouter.Status) =
       else -> statusGrey
     }
 
+/** The colour for the mesh's plain-words status: green only when other nodes are reachable, amber while it works on it. */
+internal fun meshKindColor(k: com.openmanet.halow.core.mesh.MeshLinkStatus.Kind) =
+    when (k) {
+      com.openmanet.halow.core.mesh.MeshLinkStatus.Kind.OFF -> statusGrey
+      com.openmanet.halow.core.mesh.MeshLinkStatus.Kind.FAILED -> statusRed
+      com.openmanet.halow.core.mesh.MeshLinkStatus.Kind.CONNECTED,
+      com.openmanet.halow.core.mesh.MeshLinkStatus.Kind.CONNECTED_OWN_ADDRESS -> statusGreen
+      // starting, looking, no peers, linking, getting an address: not connected (yet): something is still to happen
+      else -> statusAmber
+    }
+
 @Composable
 private fun StatusDot(color: Color) {
   Box(Modifier.size(12.dp).background(color, CircleShape))

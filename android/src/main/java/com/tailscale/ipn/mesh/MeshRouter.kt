@@ -710,11 +710,8 @@ object MeshRouter {
     val detail =
         when {
           !enabled -> "mesh routing off"
-          st.phase == MeshController.Phase.FAILED -> "LongWave: the mesh failed to start"
-          st.phase == MeshController.Phase.STOPPED -> "LongWave: mesh not started"
-          st.phase == MeshController.Phase.STARTING -> "LongWave: joining the mesh…"
-          addr == null -> "LongWave: on the mesh, waiting for an address"
-          else -> "up (LongWave: $addr/${st.prefixLength})"
+          // plain words, the same as on the other screens: starting, looking, can't find peers, connected to N nodes...
+          else -> com.openmanet.halow.MeshStatusText.describe(appContext, st).headline
         }
     publish(
         linkDetail = detail,

@@ -660,6 +660,48 @@
     <string name="halow_mesh_header">Mesh</string>
     <string name="halow_mesh_start">Join mesh</string>
     <string name="halow_mesh_stop">Leave mesh</string>
+    <!-- The mesh in plain words: what is and is not connected (MeshStatusText) -->
+    <string name="mesh_st_off">Not connected</string>
+    <string name="mesh_st_off_detail">The mesh is switched off. Tap Join mesh to start it.</string>
+    <string name="mesh_st_failed">Couldn’t start the mesh</string>
+    <string name="mesh_st_starting">Starting up…</string>
+    <string name="mesh_st_starting_detail">The radio is starting and joining “%1$s”.</string>
+    <string name="mesh_st_looking">Looking for other nodes…</string>
+    <string name="mesh_st_looking_detail">On the air on “%1$s”. Nobody heard yet.</string>
+    <string name="mesh_st_no_peers">Can’t find any mesh peers</string>
+    <string name="mesh_st_no_peers_detail">Nobody is answering on “%1$s”. Check that another node is switched on and in range, and that it uses the same network name and password.</string>
+    <string name="mesh_st_linking">Found a node nearby, connecting…</string>
+    <string name="mesh_st_linking_detail">Radio link made. Waiting for the mesh to come up.</string>
+    <plurals name="mesh_st_getting_address">
+        <item quantity="one">Connected to %1$d node, getting an address…</item>
+        <item quantity="other">Connected to %1$d nodes, getting an address…</item>
+    </plurals>
+    <string name="mesh_st_getting_address_detail">Asking the mesh for an address.</string>
+    <plurals name="mesh_st_connected">
+        <item quantity="one">Connected to %1$d node</item>
+        <item quantity="other">Connected to %1$d nodes</item>
+    </plurals>
+    <string name="mesh_st_connected_detail">Address %1$s</string>
+    <string name="mesh_st_own_address_detail">Own address %1$s. No DHCP server answered, so the phone chose one; it keeps asking.</string>
+    <!-- the same, short, for the dashboard tile -->
+    <plurals name="mesh_tile_nodes">
+        <item quantity="one">%1$d node</item>
+        <item quantity="other">%1$d nodes</item>
+    </plurals>
+    <string name="mesh_tile_off">Not started</string>
+    <string name="mesh_tile_failed">Failed</string>
+    <string name="mesh_tile_starting">Starting</string>
+    <string name="mesh_tile_starting_detail">Radio starting up</string>
+    <string name="mesh_tile_looking">Looking</string>
+    <string name="mesh_tile_looking_detail">Listening for other nodes</string>
+    <string name="mesh_tile_no_peers">No peers found</string>
+    <string name="mesh_tile_no_peers_detail">Check another node is on and in range</string>
+    <string name="mesh_tile_linking">Connecting</string>
+    <string name="mesh_tile_linking_detail">Node nearby, joining the mesh</string>
+    <string name="mesh_tile_getting_address">getting an address</string>
+    <string name="mesh_tile_connected">Connected</string>
+    <string name="dash_sum_no_peers">No other nodes found</string>
+    <string name="dash_sum_looking">Looking for other nodes…</string>
     <string name="halow_mesh_state">%1$s</string>
     <string name="halow_nodes_link_header">Link</string>
     <string name="halow_nodes_link">Mesh link</string>

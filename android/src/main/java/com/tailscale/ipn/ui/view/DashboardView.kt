@@ -135,11 +135,17 @@ fun OpsDashboard(
           else -> R.string.dash_no_link
         }
     val resources = LocalContext.current.resources
+    // The LongWave mesh says what it is doing in plain words (starting, looking, no peers found, connected to N)
+    val plain =
+        if (longwave && mesh.enabled && !needsNetwork)
+            com.openmanet.halow.MeshStatusText.tile(LocalContext.current, meshHost)
+        else null
     StatusTile(
         label = stringResource(R.string.dash_mesh),
-        value = stringResource(meshValue),
+        value = plain?.headline ?: stringResource(meshValue),
         detail =
-            if (needsNetwork) stringResource(R.string.dash_mesh_setup_detail)
+            if (plain != null) plain.detail ?: ""
+            else if (needsNetwork) stringResource(R.string.dash_mesh_setup_detail)
             else if (longwave && meshHost.address != null)
                 listOfNotNull(
                         meshHost.address,
@@ -152,7 +158,7 @@ fun OpsDashboard(
             else if (mesh.routes.isNotEmpty())
                 "${linkModeLabel(mesh.linkMode)} · ${mesh.routes.joinToString()}"
             else mesh.linkDetail.replaceFirstChar { it.uppercase() },
-        color = meshColor(mesh),
+        color = if (plain != null) meshKindColor(meshHost.kind) else meshColor(mesh),
         onClick = onNavigateToMesh,
     )
 
@@ -227,8 +233,13 @@ private fun summaryFor(
   val tailnet =
       stringResource(if (tailnetUp) R.string.dash_sum_tailnet_on else R.string.dash_sum_tailnet_off)
   val error = mesh.error
+  // On LongWave "working" needs other nodes to be reachable: a phone alone on the air, even with an address, is not a mesh
   val working =
-      mesh.enabled && mesh.linkUp && mesh.routes.isNotEmpty() && mesh.meshHostAlive != false
+      mesh.enabled &&
+          mesh.linkUp &&
+          mesh.routes.isNotEmpty() &&
+          mesh.meshHostAlive != false &&
+          (!longwave || com.openmanet.halow.core.mesh.MeshLinkStatus.isConnected(meshHost.kind))
   val phase = halow.phase
   return when {
     !mesh.enabled ->
@@ -239,7 +250,7 @@ private fun summaryFor(
         )
     error != null -> Triple(stringResource(R.string.dash_sum_attention), error, statusRed)
     working -> {
-      val nodes = meshHost.peers.size
+      val nodes = meshHost.nodes
       val parts =
           listOfNotNull(
               if (longwave && nodes > 0)
@@ -265,6 +276,18 @@ private fun summaryFor(
         Triple(stringResource(R.string.dash_sum_radio_fault), halow.headline, statusRed)
     longwave && phase != com.openmanet.halow.HaLow.Phase.RUNNING ->
         Triple(stringResource(R.string.dash_sum_radio_starting), "", statusAmber)
+    longwave && meshHost.kind == com.openmanet.halow.core.mesh.MeshLinkStatus.Kind.NO_PEERS ->
+        Triple(
+            stringResource(R.string.dash_sum_no_peers),
+            stringResource(R.string.mesh_tile_no_peers_detail),
+            statusAmber,
+        )
+    longwave && meshHost.kind == com.openmanet.halow.core.mesh.MeshLinkStatus.Kind.LOOKING ->
+        Triple(
+            stringResource(R.string.dash_sum_looking),
+            stringResource(R.string.mesh_tile_looking_detail),
+            statusAmber,
+        )
     else -> Triple(stringResource(R.string.dash_sum_joining), tailnet, statusAmber)
   }
 }

@@ -108,19 +108,21 @@ fun HaLowRadioView(onBack: () -> Unit) {
         Lists.MutedHeader(stringResource(R.string.halow_mesh_header))
         val running =
             mesh.phase != MeshController.Phase.STOPPED && mesh.phase != MeshController.Phase.FAILED
-        SubtleText(
-            buildString {
-              append(mesh.phase.name.lowercase())
-              mesh.profile?.let { append(" · $it") }
-              mesh.detail?.let { append(" · $it") }
-              // Radio addresses and packet counters are for debug builds; a person wants a count.
-              if (mesh.peers.isNotEmpty()) {
-                if (com.tailscale.ipn.BuildConfig.DEBUG) append("\npeers: ${mesh.peers.joinToString()}")
-                else append("\n${mesh.peers.size} in range")
+        // What is and is not connected, in plain words (the radio's own terms are for debug builds, below)
+        val status = com.openmanet.halow.MeshStatusText.describe(context, mesh)
+        StatusRow(status.headline, "", meshKindColor(mesh.kind))
+        status.detail?.let { SubtleText(it) }
+        if (com.tailscale.ipn.BuildConfig.DEBUG) {
+          SubtleText(
+              buildString {
+                append(mesh.phase.name.lowercase())
+                mesh.profile?.let { append(" · $it") }
+                mesh.detail?.let { append(" · $it") }
+                if (mesh.peers.isNotEmpty()) append("\npeers: ${mesh.peers.joinToString()}")
+                mesh.stats?.let { append("\n$it") }
               }
-              if (com.tailscale.ipn.BuildConfig.DEBUG) mesh.stats?.let { append("\n$it") }
-            }
-        )
+          )
+        }
         startError?.let { ErrorText(it) }
         ButtonRow {
           if (running) {
