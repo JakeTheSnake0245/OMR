@@ -1,32 +1,6 @@
 # OpenRoute
 
-OpenRoute is the Tailscale Android client with MeshRoute's split-tunnel mesh
-routing built in, for phones that join an OpenMANET (or other WAN-less MANET)
-radio while keeping cellular/Wi-Fi for the internet.
-
-Android allows only one VPN at a time, so MeshRoute and Tailscale could not
-run together. OpenRoute is one VPN that carries both:
-
-| Traffic | Goes |
-|---|---|
-| Tailnet (100.64.0.0/10, subnet routes, MagicDNS) | WireGuard, via your Headscale tailnet |
-| Mesh subnet (auto-detected, e.g. OpenMANET `10.41.0.0/16`) | Out the radio link (USB-C ethernet or Wi-Fi) |
-| Everything else | Untouched — cellular or Wi-Fi as usual |
-| Tailnet peers that are also on the mesh | Directly over the radio (Tailscale-over-mesh) |
-
-It installs as its own app (`com.openmanet.openroute`) next to the stock
-Tailscale app, and replaces MeshRoute.
-
-## LongWave: the phone as a mesh node
-
-With a Morse Micro MM8108 USB HaLow dongle (LongWave) plugged into the phone,
-the phone is a full node of an OpenMANET mesh: the radio driver, 802.11s mesh
-(SAE), batman-adv and the OpenMANET data sharing (alfred) all run in the app,
-and the dongle is only the radio. It shows up in the other nodes' lists like
-an HD01 does, picks its own address the way a node does, and works on
-Android 9 and newer. The app says in plain words what the mesh is doing:
-starting up, looking for other nodes, can't find any mesh peers, or connected
-to N nodes.
+OpenRoute turns an Android phone into a node of an OpenMANET mesh radio network. With a LongWave USB HaLow dongle the phone runs the whole mesh stack itself; with a Heltec HT-HD01 or a Raspberry Pi node it joins that node's mesh over Ethernet or Wi-Fi. In both cases one VPN carries the mesh traffic and the phone's private-network (tailnet) traffic, and everything else stays on cellular or Wi-Fi.
 
 <p>
 <img src="docs/screenshots/dashboard.png" width="19%" alt="Dashboard: local mesh working, radio ready, mesh connected to 2 nodes, tailnet secure">
@@ -36,132 +10,104 @@ to N nodes.
 <img src="docs/screenshots/power-editor.png" width="19%" alt="Profile editor: bandwidth, channel and the radio power drop-down">
 </p>
 
-The radio power drop-down is the only thing that sets the transmit power.
+## What it does
 
-## Download
+- **The phone as a mesh node (LongWave dongle).** The USB driver, 802.11s mesh with SAE, batman-adv and the OpenMANET data sharing all run in the app; the dongle is only the radio. The phone appears in the other nodes' lists, takes an address the way a node does, and keeps working with no internet and no sign-in.
+- **Joining a radio node (HD01, Raspberry Pi).** Over USB-C Ethernet, a Wi-Fi network, or the node's own hotspot, the phone reaches the mesh through that node.
+- **One VPN for mesh and tailnet.** Mesh subnets go out the radio link, tailnet addresses go through the encrypted tunnel, and everything else is untouched.
+- **Plain-words status.** The app says whether the mesh is starting up, looking for other nodes, can't find any peers, or connected to N nodes.
+- **Hands-off.** The radio starts the mesh by itself, restarts itself if it stops answering, and rejoins after the dongle is unplugged and replugged.
 
-Get the signed APK from [Releases](../../releases/latest) and sideload it
-(Android 8+; arm64, arm, x86 and x86_64 in one APK). Updates install over the
-top as long as they come from this repo's releases (same signing key).
+## Requirements
 
-Before installing on a new phone, check the download against the SHA-256 in
-the release notes, and the signing certificate against this fingerprint
-(`apksigner verify --print-certs OpenRoute-<version>.apk`):
+- Android 9 or newer (checked on an Android 9 emulator; 64-bit and 32-bit phones).
+- For the dongle: a phone with USB host (OTG) support and a Morse Micro MM8108 USB dongle (LongWave, USB ID `325b:8100`).
+- A mesh to join: an OpenMANET network, with its name, password, country and channel.
+
+## Install
+
+Get the signed APK from [Releases](../../releases/latest) and sideload it. Updates install over the top as long as they come from this repo's releases (same signing key).
+
+Before installing on a new phone, check the download against the SHA-256 in the release notes, and the signing certificate against this fingerprint (`apksigner verify --print-certs OpenRoute-<version>.apk`):
 
 ```
 a6b6ef03e61ff7d06a11386dc685e793a1c5aba6a2f9f926dd5bfe63441c990a
 ```
 
-Upstream Tailscale's README is kept as [README-tailscale.md](README-tailscale.md).
+## Set up the dongle
+
+1. **Plug in.** Connect the phone to its power or dock first, then the dongle. Plugging a charger in after the dongle is already running can make the dongle drop off the USB bus. When Android asks, allow USB access and tick "use by default".
+2. **Create the network profile.** Dashboard → **HALOW RADIO** → **Radio settings** → **New profile**. Enter the mesh's name and password, the country, the bandwidth and the channel, exactly as the other nodes use them, then **Save**. The first profile saved becomes the active one.
+3. **Done.** The radio starts and the mesh joins by itself (**Mesh** → *Start the mesh automatically* is on by default). Watch the status on the dashboard or under Radio settings.
+
+**Radio power.** The *Radio power* drop-down in the profile editor is the only thing that sets the transmit power. *Maximum* is the radio's own limit for the country and channel. If the dongle keeps dropping off USB, choose a lower level: a phone behind bus-powered hubs may not be able to supply the dongle's transmit current.
+
+**Share position (optional).** Mesh → *Share my position with the mesh* publishes the phone's last known position in its node record. It is off until you turn it on, and Android asks for location access at that point.
+
+More about the dongle, its calibration file and its power limits: [docs/dongle.md](docs/dongle.md).
+
+## Reading the status
+
+| It says | It means |
+|---|---|
+| Not connected | The mesh is switched off. Tap **Join mesh**. |
+| Starting up… | The radio is starting and joining the network. |
+| Looking for other nodes… | On the air; nothing heard yet (first 20 seconds). |
+| Can't find any mesh peers | Nobody has answered for 20 seconds. Check another node is on and in range, and that it uses the same name, password, country and channel. |
+| Found a node nearby, connecting… | A node is in radio range; the mesh is coming up. |
+| Connected to N nodes, getting an address… | On the mesh, asking for an address. |
+| Connected to N nodes | On the mesh with an address. |
+| Connected to N nodes (own address) | No DHCP server answered, so the phone chose an address; it keeps asking. |
+
+## Join through a radio node instead
+
+Mesh → **Mesh link** → choose one:
+
+- **Ethernet**: a USB-C Ethernet adapter to the node. Routing starts when the cable is connected.
+- **Wi-Fi network**: a Wi-Fi network you joined in Android settings (for static-IP radios).
+- **Radio hotspot**: the app joins the node's DHCP hotspot itself as a local-only network (Android 10 or newer).
+
+In these modes the subnet of the link (for example `10.41.0.0/16`) is routed to the radio, and the node's own web interface is reachable from **Node web GUI**.
+
+## Sign in to a tailnet (optional)
+
+On the dashboard tap **Use your own server**, enter the control server's URL once, and sign in in the browser. The mesh works without this; the tailnet only adds reach. **Mesh** → *Work without the tailnet* keeps the mesh VPN up when the tailnet is offline or signed out.
+
+Recommended: Android Settings → VPN → OpenRoute → **Always-on VPN**, and battery usage **Unrestricted**, so everything comes back after a phone restart.
+
+## The main screen
+
+A status board with one tile per link: **Halow radio**, **Mesh** (the status above), **Tailnet** (secure / devices online) and **Internet** (which network apps are using, and whether rescue is carrying them). Tap a tile for details. Other devices on the tailnet are listed by name and online state only, and a device's addresses are masked until you tap **Show**.
 
 ## How it works
 
-- **Mesh routing** (`libtailscale/meshroute`). While a mesh link is up, its
-  subnets are added to the VPN routes. Packets for them are pulled out of the
-  TUN before WireGuard sees them (`meshroute.TUN`) and handed to a gVisor
-  userspace stack that terminates each TCP/UDP flow and relays it over a
-  socket bound to the mesh `Network` (`stack.go`). Pings use an unprivileged
-  ICMP socket bound to the mesh (`ping_linux.go`). This replaces MeshRoute's
-  hand-written TCP/UDP/ICMP relays.
-- **Tailscale over the mesh** (`meshroute/conn.go`). magicsock's UDP socket is
-  bound to the internet network, so it can't reach peers' mesh addresses.
-  While the mesh is up, it is paired with a second socket bound to the mesh;
-  writes to mesh addresses use it and reads come from both. The phone's mesh
-  address is advertised as a local endpoint, so peers on the radio find each
-  other through disco like on a LAN. This needs one small patch to
-  `tailscale.com` (`patches/tailscale.com/`), applied at build time by
-  `scripts/prepare-tailscale-fork.sh` into `third_party/` (via the `replace`
-  in `go.mod`).
-- **Link detection** (`android/.../mesh/MeshRouter.kt`) is a port of
-  MeshRoute's: Ethernet, a designated Wi-Fi network (for static-IP radios),
-  or a radio hotspot the app joins itself as a local-only network.
-- **Internet rescue** ("Keep internet on cellular" switch, on by default).
-  Tailscale's own traffic always uses the best validated internet network, so
-  TAK, Predator RF, and admin panels over the tailnet keep working even if the
-  radio takes over Android's default network. The switch only matters for
-  other apps: when the mesh link holds the default network without working
-  internet, OpenRoute routes the IPv4 internet through the VPN and relays it
-  over cellular. It steps aside when a tailnet route (including an exit node)
-  covers the destination.
-- **Offline field start.** OpenRoute keeps the last tailnet map on disk
-  (Tailscale's netmap cache, which Headscale doesn't switch on, so OpenRoute
-  forces it). Starting with no internet — radio only — the app comes up
-  from that map: the VPN starts, mesh routing works, and tailnet peers that
-  are also on the mesh stay reachable directly. The Tailnet tile shows
-  "Server offline" until Headscale is reachable again. With no cached map
-  (first run), the VPN still comes up with a placeholder address (192.0.0.8)
-  once started, so mesh routing works. Safeguards:
-  - The map is encrypted with AES-256-GCM under a key kept in the app's
-    Keystore-backed encrypted preferences (`libtailscale/netmapcrypt.go`).
-  - It is only used for **72 hours** after Headscale last sent an update, so a
-    device removed on the server (say, a lost phone) drops off even phones
-    that restart offline within that time.
-  - Mesh → **Offline tailnet map** turns it off (and deletes it) per phone,
-    and **Wipe saved map** deletes it now. A control-server
-    `disable-cache-network-maps` attribute also turns it off.
+- **Radio driver** (`android/halow-core`). A userspace driver for the MM8108 over USB: firmware boot, the command channel, the transmit/receive queues, rate control from the firmware's transmit status, and recovery (a USB reset and reboot when the radio stops answering).
+- **Mesh.** `wpa_supplicant` (built from the chip vendor's fork, `android/native/wpas`) runs as a child process and does SAE and the 802.11s peer links; the driver is its backend. A batman-adv node (BATMAN_V) in Kotlin carries the traffic, and a small host stack (ARP, DHCP, ICMP, UDP, plus IPv6 link-local for the node data sharing) gives the phone its address.
+- **Addresses.** The phone asks the mesh's gateway for an address. With no DHCP server it chooses one from its MAC, clear of every address and DHCP pool the other nodes announce, and replaces it as soon as a server answers.
+- **Node data sharing.** The phone publishes a node record (name, address, optional position) and reads the other nodes' records, in the format the OpenMANET nodes use.
+- **Mesh routing** (`libtailscale/meshroute`). While a mesh link is up, its subnets are added to the VPN routes. Packets for them are pulled out of the VPN device and handed to a userspace network stack that terminates each TCP/UDP flow and relays it over the mesh. Pings use an unprivileged ICMP socket bound to the mesh.
+- **Tailnet over the mesh** (`meshroute/conn.go`). While the mesh is up, the tunnel's UDP socket is paired with a second one bound to the mesh, and the phone's mesh address is advertised as a local endpoint, so peers on the radio find each other directly.
+- **Internet rescue** (*Keep internet on cellular*, on by default). The app's own tunnel traffic always uses the best working internet network. When the mesh link holds Android's default network without working internet, the app routes IPv4 internet through the VPN and relays it over cellular. It steps aside when a tailnet route covers the destination.
+- **Offline start.** The last tailnet map is kept on disk, encrypted (AES-256-GCM, key in the app's Keystore-backed preferences), and used for up to 72 hours. Starting with no internet, the VPN still comes up from it and mesh routing works. Mesh → **Offline tailnet map** turns it off and deletes it; **Wipe saved map** deletes it now.
 
 ## Security
 
-- **Tailnet traffic never goes to the mesh unencrypted.** Tailscale's range
-  (100.64.0.0/10, including MagicDNS at 100.100.100.100) is never diverted
-  to the radio, and mesh subnets that overlap it, or are wider than /8, are
-  refused.
-- **The radio can't choose what gets routed to it.** In auto mode the link's
-  subnet is routed only where it falls inside the configured **mesh ranges**
-  (default `10.41.0.0/16`); a radio or network handing out anything else is
-  shown as an error and not routed.
-- **Wi-Fi network mode adopts a network only by name** (or, while Android
-  hides the name in the background, by matching the subnet it had last time,
-  inside the mesh ranges). Android only reveals Wi-Fi names with location
-  permission and location turned on. Radio hotspot mode (name + password)
-  or USB ethernet are stronger.
-- **No logs go to Tailscale.** Remote diagnostic logging is off by default
-  (Settings can turn it on). The radio hotspot password is stored encrypted.
-- **Other apps can't control the VPN.** The connect/disconnect/exit-node
-  intents require a signature permission, so only apps signed with the
-  OpenRoute key can use them.
-- Headscale's DERP map decides which relay servers carry traffic when a
-  direct path isn't possible; to keep relayed (still encrypted) traffic off
-  Tailscale's public DERP servers, run Headscale's embedded DERP and drop
-  the default map.
+- **Tailnet traffic never goes to the mesh unencrypted.** The tailnet range (`100.64.0.0/10`, including the name service at `100.100.100.100`) is never diverted to the radio, and mesh subnets that overlap it or are wider than /8 are refused.
+- **The radio can't choose what gets routed to it.** In auto mode the link's subnet is routed only where it falls inside the configured **mesh ranges** (default `10.41.0.0/16`); anything else is shown as an error and not routed.
+- **Wi-Fi network mode adopts a network only by name** (or, while Android hides the name in the background, by matching the subnet it had last time, inside the mesh ranges). Android reveals Wi-Fi names only with location permission and location turned on. Radio hotspot mode (name and password) and USB Ethernet are stronger.
+- **Remote diagnostic logging is off by default.** The radio hotspot password and the mesh password are stored encrypted.
+- **Other apps can't control the VPN.** The connect/disconnect/exit-node intents need a signature permission, so only apps signed with the OpenRoute key can use them. Exit-node controls are hidden unless a managed-device policy shows them.
 
-Exit-node controls are hidden (use the standalone Tailscale app for exit
-nodes) unless an MDM policy explicitly shows them.
+## Build
 
-## Main screen
-
-The main screen is a status board with one tile per link: **Tailnet**
-(secure / devices online), **Mesh** (linked, no link, degraded) and
-**Internet** (which network apps are using, and whether rescue is carrying
-them). Tap a tile for details.
-
-Other tailnet devices aren't listed on the main screen, and the control
-server's hostname isn't shown there either. The device list is behind the
-Tailnet tile and shows names and online state only. A device's addresses are
-masked on its details screen until you tap **Show**; tapping a row copies
-the real address either way.
-
-## Using it
-
-1. Install `OpenRoute-<version>.apk` (sideload).
-2. Tap **Use your organization's server**, enter the Headscale URL once, and
-   sign in through your SSO in the browser. (MDM can preset `LoginURL`.)
-3. Tap the **Mesh** tile on the main screen: choose the link mode, and
-   optionally a mesh host for the watchdog / Test mesh.
-4. Recommended: Android Settings → VPN → OpenRoute → **Always-on VPN**, and
-   battery usage **Unrestricted**.
-
-## Building
-
-Requirements (installed by the setup used for 1.0.0): JDK 17
-(`brew install openjdk@17`), Android SDK platform 36, build-tools 36.0.0,
-NDK 23.1.7779620. The Go toolchain is fetched by `tool/go`.
+Requirements: JDK 17 (`brew install openjdk@17`), Android SDK platform 36, build-tools 36.0.0, NDK 23.1.7779620. The Go toolchain is fetched by `tool/go`.
 
 ```sh
 export JAVA_HOME=/opt/homebrew/opt/openjdk@17/libexec/openjdk.jdk/Contents/Home
 make openroute-apk          # signed release APK → OpenRoute-<version>.apk
 make apk                    # debug APK
 ./tool/go test ./libtailscale/meshroute   # mesh routing tests (run on any OS)
+cd android && ./gradlew :halow-core:test  # radio driver and mesh tests
 ```
 
 `make openroute-apk` needs `android/keystore.properties` (not in git):
@@ -173,38 +119,30 @@ keyAlias=openroute
 keyPassword=...
 ```
 
-**Keep the keystore safe.** Phones only accept updates signed with the same
-key; if it's lost, every device has to uninstall and reinstall.
+**Keep the keystore safe.** Phones only accept updates signed with the same key; if it is lost, every device has to uninstall and reinstall. Bump `openRouteVersion` in `android/build.gradle.kts` for each release.
 
-Bump `openRouteVersion` in `android/build.gradle.kts` for each release.
+The radio's firmware and calibration files come from the chip vendor and are not in this repository. Put them in `android/radio-assets/radio/` before building; they are bundled into the APK at build time. The mesh program for each phone CPU is built with `android/native/wpas/build.sh` (`ABI=arm64-v8a`, the default, or `ABI=armeabi-v7a`).
 
 ## Field test checklist
 
-- [ ] USB-C ethernet to a node: Mesh tile shows `LINKED` and `10.41.0.0/16`; ping and
-      open a node's web UI by IP while LTE browsing still works.
-- [ ] Test mesh → "mesh link healthy"; Find devices lists nodes.
-- [ ] Tailnet services (TAK, Predator RF, admin panels) reachable at the same
-      time.
-- [ ] Two OpenRoute phones (or a phone and a tailnet laptop) on the same mesh:
-      `tailscale ping` / the peer details show a direct `10.41.x.x` path.
-- [ ] Static-IP radio Wi-Fi as default network: browser still works over
-      cellular with "Keep internet on cellular" on; Mesh status shows
-      "Cellular (rescue)" and the Internet tile says it's carrying app traffic.
-- [ ] Unplug the radio: routes drop within a few seconds; replug: they return.
-- [ ] Airplane mode + radio only, reboot: mesh routing still comes up; the
-      Tailnet tile shows "Server offline"; turning internet back on returns it
-      to "Secure".
-- [ ] A network whose subnet is outside the mesh ranges (e.g. a phone
-      hotspot in Wi-Fi network mode) is shown as "outside the mesh ranges"
-      and nothing is routed to it.
+- [ ] Dongle plugged in: the dashboard goes from *Looking for other nodes* to *Connected to N nodes* within about 30 seconds, with no taps.
+- [ ] Unplug and replug the dongle: the mesh returns by itself.
+- [ ] Switch off the only other node: after 20 seconds the status says *Can't find any mesh peers*; switch it on and it connects again.
+- [ ] Two phones with no gateway in reach: both take their own addresses and ping each other.
+- [ ] USB-C Ethernet to a node: Mesh tile shows *Connected* and the node's subnet; ping a node and open its web interface by IP while cellular browsing still works.
+- [ ] Two phones (or a phone and a tailnet laptop) on the same mesh: the peer details show a direct `10.41.x.x` path.
+- [ ] Airplane mode with the radio only, then reboot: mesh routing still comes up; the Tailnet tile shows *Server offline*; turning internet back on returns it to *Secure*.
+- [ ] A network whose subnet is outside the mesh ranges (for example a phone hotspot in Wi-Fi network mode) is shown as *outside the mesh ranges* and nothing is routed to it.
 
 ## Known limits
 
-- IPv4 only on the mesh (as with MeshRoute); multicast (e.g. ATAK SA) stays
-  native on the radio interface and is not routed through the VPN.
-- UDP broadcast to the mesh isn't relayed.
-- Mesh routing applies while OpenRoute is connected (VPN on).
-- Mesh nodes' own DNS (e.g. a node's dnsmasq at 10.41.x.1) isn't used:
-  Tailscale's DNS forwarder sockets are bound to the internet network, so a
-  Headscale split-DNS route to a mesh resolver won't answer. Use IPs, or add
-  the nodes as Headscale `dns.extra_records`, which MagicDNS answers locally.
+- Speed is that of the radio channel: about 1–2 Mbit/s of TCP on a 2 MHz channel, with a ceiling of about 4–5 Mbit/s there.
+- Transmit power is capped by the dongle's calibration file (24 dBm on US channels with the bundled file).
+- IPv4 only for apps on the mesh. On the dongle link, the multicast groups listed in Mesh settings are carried through the VPN; on Ethernet and Wi-Fi links multicast stays native on the radio interface. UDP broadcast to the mesh isn't relayed.
+- Mesh routing applies while the VPN is on.
+- Mesh nodes' own DNS names aren't resolved; use their IP addresses.
+- The radio hotspot link needs Android 10 or newer.
+
+## License
+
+See [LICENSE](LICENSE) and [PATENTS](PATENTS). Source files carry their own license headers.

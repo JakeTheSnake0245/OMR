@@ -5,19 +5,6 @@
 ## For signed release build JKS_PASSWORD must be set to the password for the jks keystore
 ## and JKS_PATH must be set to the path to the jks keystore.
 
-# The docker image to use for the build environment.  Changing this
-# will force a rebuild of the docker image.  If there is an existing image
-# with this name, it will be used.
-#
-# The convention here is tailscale-android-build-amd64-<date>
-DOCKER_IMAGE := tailscale-android-build-amd64-20260912-1
-
-# The integration test image contains the Android emulator, system image, SDK,
-# build-tools, NDK, adb, and helper tools needed to run the emulator-backed Go
-# integration tests. Bump this tag when docker/Dockerfile.android-integration
-# or the required tool versions change, using:
-# tailscale-android-integration-amd64-YYYYMMDD-N
-ANDROID_INTEGRATION_DOCKER_IMAGE := tailscale-android-integration-amd64-20260912-1
 export TS_USE_TOOLCHAIN=1
 
 # If set, additional comma-separated build tags passed to the libtailscale Go
@@ -424,84 +411,8 @@ install: $(DEBUG_APK) ## Install the debug APK on a connected device
 run: install ## Run the debug APK on a connected device
 	adb shell am start -n com.tailscale.ipn/com.tailscale.ipn.MainActivity
 
-.PHONY: docker-build-image
-docker-build-image: ## Builds the docker image for the android build environment if it does not exist
-	@echo "Checking if docker image $(DOCKER_IMAGE) already exists..."
-	@if ! docker images $(DOCKER_IMAGE) -q | grep -q . ; then \
-		echo "Image does not exist. Building..."; \
-		docker build -f docker/DockerFile.amd64-build -t $(DOCKER_IMAGE) .; \
-	fi
-
-.PHONY: docker-build-android-integration-image
-docker-build-android-integration-image: ## Build the Docker image used to run Android integration tests
-	@echo "Checking if docker image $(ANDROID_INTEGRATION_DOCKER_IMAGE) already exists..."
-	@if ! docker images $(ANDROID_INTEGRATION_DOCKER_IMAGE) -q | grep -q . ; then \
-		echo "Image does not exist. Building..."; \
-		docker build -f docker/Dockerfile.android-integration -t $(ANDROID_INTEGRATION_DOCKER_IMAGE) .; \
-	fi
-
-# DOCKER_ANDROID_DIR is bind-mounted as /root/.android inside the container
-# so the Gradle-generated debug keystore (and anything else under ~/.android)
-# persists across docker runs. Without this, every docker-based debug build
-# gets a fresh debug.keystore and a different signing cert, so `adb install -r`
-# can't update a prior install. Mount target is /root/.android because the
-# JVM's user.home resolves to /root for the container's root user, regardless
-# of the Dockerfile's HOME=/build env.
-DOCKER_ANDROID_DIR := $(CURDIR)/.android-docker
-DOCKER_ANDROID_INTEGRATION_DIR := $(CURDIR)/.android-integration-docker
-DOCKER_GRADLE_DIR := $(CURDIR)/.gradle-docker
-DOCKER_GO_CACHE_DIR := $(CURDIR)/.cache-docker
-
-.PHONY: docker-android-dir
-docker-android-dir:
-	@mkdir -p $(DOCKER_ANDROID_DIR) $(DOCKER_GRADLE_DIR) $(DOCKER_GO_CACHE_DIR)
-
-.PHONY: docker-android-integration-dir
-docker-android-integration-dir:
-	@mkdir -p $(DOCKER_ANDROID_INTEGRATION_DIR) $(DOCKER_GO_CACHE_DIR)
-
-DOCKER_RUN_VOLS := -v $(CURDIR):/build/tailscale-android -v $(DOCKER_ANDROID_DIR):/root/.android -v $(DOCKER_GRADLE_DIR):/build/.gradle -v $(DOCKER_GO_CACHE_DIR):/build/.cache --env GOPATH=/build/.cache/go --env GOMODCACHE=/build/.cache/go/pkg/mod
-
-.PHONY: docker-run-build
-docker-run-build: clean jarsign-env docker-build-image docker-android-dir ## Runs the docker image for the android build environment and builds release
-	@docker run --rm $(DOCKER_RUN_VOLS) --env JKS_PASSWORD=$(JKS_PASSWORD) --env JKS_PATH=$(JKS_PATH) --env VERSION_CODE_BASE=$(VERSION_CODE_BASE) $(DOCKER_IMAGE)
-
-.PHONY: docker-tailscale-debug
-docker-tailscale-debug: docker-build-image docker-android-dir ## Build tailscale-debug.apk inside the docker env (stable signer across runs)
-	@docker run --rm $(DOCKER_RUN_VOLS) $(DOCKER_IMAGE) make tailscale-debug
-
-.PHONY: android-integration-test
-android-integration-test: docker-tailscale-debug android-integration-test-run ## Build APK and run adb-backed Android integration tests in Docker
-
-.PHONY: android-integration-test-run
-android-integration-test-run: docker-build-android-integration-image docker-android-integration-dir ## Run adb-backed Android integration tests in Docker using existing APK
-	@docker run --rm --device /dev/kvm \
-		-v $(CURDIR):/workspace \
-		-v $(DOCKER_ANDROID_INTEGRATION_DIR):/root/.android \
-		-v $(DOCKER_GO_CACHE_DIR):/root/.cache \
-		--env GOPATH=/root/.cache/go \
-		--env GOMODCACHE=/root/.cache/go/pkg/mod \
-		-w /workspace \
-		$(ANDROID_INTEGRATION_DOCKER_IMAGE) \
-		/usr/local/bin/run-android-integration-test /workspace/$(DEBUG_APK)
-
-.PHONY: docker-remove-build-image
-docker-remove-build-image: ## Removes the current docker build image
-	docker rmi --force $(DOCKER_IMAGE)
-
-.PHONY: docker-all ## Makes a fresh docker environment, builds docker and cleans up. For CI.
-docker-all: docker-build-image docker-run-build $(DOCKER_IMAGE)
-
-.PHONY: docker-shell
-docker-shell: docker-build-image docker-android-dir ## Builds a docker image with the android build env and opens a shell
-	docker run --rm $(DOCKER_RUN_VOLS) -it $(DOCKER_IMAGE) /bin/bash
-
-.PHONY: docker-remove-shell-image
-docker-remove-shell-image: ## Removes all docker shell image
-	@echo "docker-remove-shell-image retained for backward compatibility, but is a no-op; docker-shell now uses build image"
-
 .PHONY: clean
-clean: ## Remove build artifacts. Does not purge docker build envs. Use dockerRemoveEnv for that.
+clean: ## Remove build artifacts
 	@echo "Cleaning up old build artifacts"
 	-rm -rf android/build $(DEBUG_APK) $(RELEASE_AAB) $(RELEASE_TV_AAB) $(LIBTAILSCALE_AAR) android/libs *.apk *.aab
 	@echo "Cleaning cached toolchain"
