@@ -21,6 +21,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
@@ -49,6 +50,7 @@ fun RadioTabView(onEdit: () -> Unit) {
   val active = profiles.firstOrNull { it.id == activeId }
   val running = mesh.phase != MeshController.Phase.STOPPED && mesh.phase != MeshController.Phase.FAILED
   val status = MeshStatusText.describe(context, mesh)
+  var sharing by androidx.compose.runtime.saveable.rememberSaveable { androidx.compose.runtime.mutableStateOf(false) }
 
   Scaffold(topBar = { Header(R.string.tab_radio) }) { inner ->
     LazyColumn(modifier = Modifier.padding(inner), contentPadding = androidx.compose.foundation.layout.PaddingValues(bottom = 16.dp)) {
@@ -122,6 +124,13 @@ fun RadioTabView(onEdit: () -> Unit) {
               Text(stringResource(if (running) R.string.halow_mesh_stop else R.string.halow_mesh_start))
             }
           }
+        }
+        val sharePassword = active?.let { HaLowProfiles.password(it.id) }
+        if (active != null && sharePassword != null) {
+          OutlinedButton(onClick = { sharing = true }, modifier = Modifier.padding(horizontal = 16.dp)) {
+            Text(stringResource(R.string.share_button))
+          }
+          if (sharing) ShareNetworkDialog(active, sharePassword) { sharing = false }
         }
         SubtleText(stringResource(R.string.radio_scope_note))
       }

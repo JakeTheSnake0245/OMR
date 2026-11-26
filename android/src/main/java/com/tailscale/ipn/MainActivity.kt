@@ -84,6 +84,8 @@ import com.tailscale.ipn.ui.view.MDMSettingsDebugView
 import com.tailscale.ipn.ui.view.MainView
 import com.tailscale.ipn.ui.view.MainViewNavigation
 import com.tailscale.ipn.ui.view.ManagedByView
+import com.openmanet.halow.NetworkInvite
+import com.tailscale.ipn.ui.view.NetworkInviteDialog
 import com.tailscale.ipn.ui.view.MeshShell
 import com.tailscale.ipn.ui.view.MeshView
 import com.tailscale.ipn.ui.view.NetworkView
@@ -152,6 +154,8 @@ class MainActivity : ComponentActivity() {
     super.onCreate(savedInstanceState)
 
     pendingDeepLink = deepLinkUri(intent)
+    // a network link (the share QR, read by the phone's camera): the person is asked before anything is saved
+    NetworkInvite.offer(intent)
 
     // grab app to make sure it initializes (HaLow is initialised in App's start-up)
     App.get()
@@ -304,6 +308,7 @@ class MainActivity : ComponentActivity() {
         Surface(color = MaterialTheme.colorScheme.inverseSurface) { // Background for the letterbox
           Surface(modifier = Modifier.universalFit()) { // Letterbox for AndroidTV
            // with the LongWave radio as the mesh link: a status strip and four tabs around the top-level screens
+           NetworkInviteDialog()
            MeshShell(navController) {
             NavHost(
                 navController = navController,
@@ -592,6 +597,7 @@ class MainActivity : ComponentActivity() {
 
   override fun onNewIntent(intent: Intent) {
     super.onNewIntent(intent)
+    NetworkInvite.offer(intent)
     // OpenMANET_Route: the HaLow dongle was plugged in while the app was open — show its page.
     if (HaLow.handleIntent(intent) && this::navController.isInitialized) {
       navController.navigate("halow") { launchSingleTop = true }
