@@ -84,7 +84,10 @@ import com.tailscale.ipn.ui.view.MDMSettingsDebugView
 import com.tailscale.ipn.ui.view.MainView
 import com.tailscale.ipn.ui.view.MainViewNavigation
 import com.tailscale.ipn.ui.view.ManagedByView
+import com.tailscale.ipn.ui.view.MeshShell
 import com.tailscale.ipn.ui.view.MeshView
+import com.tailscale.ipn.ui.view.NetworkView
+import com.tailscale.ipn.ui.view.ToolsView
 import com.tailscale.ipn.ui.view.MullvadExitNodePicker
 import com.tailscale.ipn.ui.view.MullvadExitNodePickerList
 import com.tailscale.ipn.ui.view.MullvadInfoView
@@ -299,6 +302,8 @@ class MainActivity : ComponentActivity() {
       AppTheme {
         Surface(color = MaterialTheme.colorScheme.inverseSurface) { // Background for the letterbox
           Surface(modifier = Modifier.universalFit()) { // Letterbox for AndroidTV
+           // with the LongWave radio as the mesh link: a status strip and four tabs around the top-level screens
+           MeshShell(navController) {
             NavHost(
                 navController = navController,
                 startDestination = "main",
@@ -505,7 +510,17 @@ class MainActivity : ComponentActivity() {
                     backTo("userSwitcher"),
                 )
               }
+              composable("network") { NetworkView(onOpenNode = { navController.navigate("halowNodes") }) }
+              composable("tools") {
+                ToolsView(
+                    onNodeGui = { navController.navigate("halowNodes") },
+                    onMeshSettings = { navController.navigate("mesh") },
+                    onHaLow = { navController.navigate("halow") },
+                    onSettings = { navController.navigate("settings") },
+                )
+              }
             }
+           }
             if (isIntroScreenViewedSet()) {
               navController.navigate("intro")
               setIntroScreenViewed(true)

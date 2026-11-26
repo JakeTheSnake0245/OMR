@@ -86,9 +86,16 @@ class RateControl(
             "${p.key.takeLast(5)}=MCS${ranked(p).first()}" + (if (total > 0) " ${(100 * p.acked / total)}%ok" else "")
         }
 
-    /** The rate this neighbour's link is best at now ("MCS7"), or null if no frame has been sent to it yet. */
+    /**
+     * What the link to a neighbour looks like now: the rate it is best at, that rate's nominal air speed, and the chance a try
+     * at it is acknowledged (null until enough frames have gone to it to say). Null if nothing has been sent to it.
+     */
     @Synchronized
-    fun rateOf(mac: String): String? = peers[mac.lowercase()]?.let { "MCS${ranked(it).first()}" }
+    fun linkOf(mac: String): LinkInfo? =
+        peers[mac.lowercase()]?.let { p ->
+            val mcs = ranked(p).first()
+            LinkInfo(mcs, (speedOf(mcs) * 1000).toInt(), if (p.frames >= MIN_FRAMES_FOR_CHANCE) (p.chance[mcs] * 100).toInt() else null)
+        }
 
     private fun speedOf(m: Int) = speed[m]
 
@@ -127,6 +134,7 @@ class RateControl(
         private const val START_CHANCE_MCS0 = 0.9
         private const val DEAD_BELOW = 0.08
         private const val PROBE_EVERY = 16L
+        private const val MIN_FRAMES_FOR_CHANCE = 10L
         private const val RING = 4096
 
         /** Nominal one-stream rates in Mbit/s for MCS 0 to 7 (802.11ah, long guard interval), by operating width. */

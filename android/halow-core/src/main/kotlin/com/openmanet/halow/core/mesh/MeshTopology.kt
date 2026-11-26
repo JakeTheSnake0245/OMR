@@ -5,8 +5,18 @@ import com.openmanet.halow.core.batman.BatmanNode.OriginatorInfo
 import com.openmanet.halow.core.openmanet.GeoPosition
 import com.openmanet.halow.core.openmanet.NodeRecord
 
-/** How good a node's link is, in the three states a person acts on. */
+/** How good a node's link is, in the three states a person acts on, plus "not heard recently". */
 enum class LinkHealth { GOOD, FAIR, POOR, LOST }
+
+/** The link to a directly heard neighbour as the radio measures it. */
+data class LinkInfo(
+    /** The rate it is best at (0 to 7). */
+    val mcs: Int,
+    /** That rate's nominal air speed in kbit/s (not what a file transfer gets). */
+    val airKbps: Int,
+    /** The chance, in percent, that one try at that rate is acknowledged; null until enough frames have gone to say. */
+    val deliveryPercent: Int?,
+)
 
 /** One node on the mesh as the Network screens show it. */
 data class MeshNode(
@@ -18,10 +28,8 @@ data class MeshNode(
     val radioMac: String,
     /** 1 when heard directly, 2 when the traffic goes through another node (more hops are not told apart). */
     val hops: Int,
-    /** Throughput estimate of the best path, kbit/s (0 when there is none). */
-    val throughputKbps: Int,
-    /** The rate its neighbour link is using (e.g. "MCS7"), when known. */
-    val rate: String?,
+    /** The measured link, for a node heard directly that has had traffic; null otherwise. */
+    val link: LinkInfo?,
     val health: LinkHealth,
     val silentMs: Long,
     val isGateway: Boolean,
@@ -29,50 +37,63 @@ data class MeshNode(
 )
 
 /**
- * Joins what the mesh software knows (who is reachable and how well) with what the nodes publish about themselves (name,
- * address, position) into the list the Network screens show. Pure, so every case is tested.
+ * Joins what the mesh software knows (who is reachable) and what the radio measures (the link to each neighbour) with what
+ * the nodes publish about themselves (name, address, position) into the list the Network screens show. Pure, so every case
+ * is tested.
  *
- * The two sources are keyed differently: the mesh software knows a node by its radio address and the addresses of the
- * clients behind it, while a node's published record is keyed by the client address, so the join goes through the
- * client addresses the node announced.
+ * The sources are keyed differently: the mesh software knows a node by its radio address and the addresses of the clients
+ * behind it, while a node's published record is keyed by the client address, so that join goes through the client addresses
+ * the node announced.
  */
 object MeshTopology {
     /** Heard within this long counts as present; longer is "lost" (nodes send every second, purge comes at 200 s). */
     const val LOST_AFTER_MS = 10_000L
 
-    /** Throughput estimates (kbit/s) below which a link is called fair, then poor. */
-    const val GOOD_KBPS = 2_000
-    const val FAIR_KBPS = 800
+    /** A direct link is good when at least this share of tries get through at a rate of MCS 2 or better, and poor below the second. */
+    const val GOOD_DELIVERY = 80
+    const val POOR_DELIVERY = 45
+    const val GOOD_MIN_MCS = 2
 
-    fun health(silentMs: Long, throughputKbps: Int): LinkHealth = when {
-        silentMs > LOST_AFTER_MS || throughputKbps <= 0 -> LinkHealth.LOST
-        throughputKbps >= GOOD_KBPS -> LinkHealth.GOOD
-        throughputKbps >= FAIR_KBPS -> LinkHealth.FAIR
-        else -> LinkHealth.POOR
+    /**
+     * Health follows silence first. A node heard directly is judged by its measured link; a node reached through another
+     * is "fair": it is reachable, but nothing measures that path here.
+     */
+    fun health(silentMs: Long, direct: Boolean, link: LinkInfo?): LinkHealth = when {
+        silentMs > LOST_AFTER_MS -> LinkHealth.LOST
+        !direct -> LinkHealth.FAIR
+        link == null -> LinkHealth.GOOD // heard directly just now, nothing sent to it yet to measure
+        else -> {
+            val d = link.deliveryPercent ?: 100
+            when {
+                d < POOR_DELIVERY -> LinkHealth.POOR
+                d >= GOOD_DELIVERY && link.mcs >= GOOD_MIN_MCS -> LinkHealth.GOOD
+                else -> LinkHealth.FAIR
+            }
+        }
     }
 
     /**
      * @param radios the mesh software's view ([com.openmanet.halow.core.batman.BatmanNode.snapshot])
      * @param records the nodes' published records
-     * @param rateOf the rate in use to a neighbour, by radio address (null when not known)
+     * @param linkOf the measured link to a neighbour, by radio address (null when not known)
      */
     fun build(
         radios: List<OriginatorInfo>,
         records: List<NodeRecord>,
-        rateOf: (String) -> String? = { null },
+        linkOf: (String) -> LinkInfo? = { null },
     ): List<MeshNode> {
         val byClient = HashMap<String, NodeRecord>()
         for (r in records) byClient[r.mac.lowercase()] = r
         return radios.map { o ->
             val rec = o.clients.firstNotNullOfOrNull { byClient[it.lowercase()] }
+            val link = if (o.direct) linkOf(o.mac) else null
             MeshNode(
                 name = rec?.hostname?.takeIf { it.isNotBlank() } ?: ("node " + o.mac.takeLast(5).replace(":", "")),
                 address = rec?.ipaddr?.takeIf { it.isNotBlank() },
                 radioMac = o.mac,
                 hops = if (o.direct) 1 else 2,
-                throughputKbps = o.throughputKbps,
-                rate = if (o.direct) rateOf(o.mac) else null,
-                health = health(o.silentMs, o.throughputKbps),
+                link = link,
+                health = health(o.silentMs, o.direct, link),
                 silentMs = o.silentMs,
                 isGateway = o.isGateway,
                 position = rec?.position,
@@ -80,9 +101,12 @@ object MeshTopology {
         }.sortedWith(compareBy({ it.health == LinkHealth.LOST }, { it.hops }, { it.name.lowercase() }))
     }
 
-    /** "1.2 Mbit/s" or "640 kbit/s" for a throughput estimate. */
+    /** "6.5 Mbit/s" or "300 kbit/s" for a speed in kbit/s. */
     fun speedText(kbps: Int): String =
         if (kbps >= 1000) "%.1f Mbit/s".format(java.util.Locale.US, kbps / 1000.0) else "$kbps kbit/s"
+
+    /** "MCS7 · 6.5 Mbit/s": the rate and its air speed. */
+    fun linkText(l: LinkInfo): String = "MCS${l.mcs} · ${speedText(l.airKbps)}"
 
     /** "now", "12 s", "3 min": how long ago a node was last heard. */
     fun agoText(ms: Long): String = when {

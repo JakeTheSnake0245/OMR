@@ -738,7 +738,7 @@ object MeshController {
               selfAssigned = r.host.selfAssigned,
               nodes = nodes,
               kind = kind,
-              topology = MeshTopology.build(r.node.snapshot(), r.alfred.peers(), r.vif::rateOf),
+              topology = MeshTopology.build(r.node.snapshot(), r.alfred.peers(), r.vif::linkOf),
               txDbm = r.appliedTxDbm?.let { Math.floor(it).toInt() },
               channelText = r.channelText,
               selfName = nodeName(r.host.mac),

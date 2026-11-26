@@ -146,7 +146,11 @@ fun MainView(
   val healthIcon by viewModel.healthIcon.collectAsState()
 
   LoadingIndicator.Wrap {
-    Scaffold(contentWindowInsets = WindowInsets.statusBars) { paddingInsets ->
+    // with the LongWave mesh strip above this screen, the strip already pads for the status bar
+    val stripShown =
+        com.tailscale.ipn.mesh.MeshRouter.status.collectAsState().value.linkMode ==
+            com.tailscale.ipn.mesh.MeshRouter.LinkMode.LONGWAVE
+    Scaffold(contentWindowInsets = if (stripShown) WindowInsets(0, 0, 0, 0) else WindowInsets.statusBars) { paddingInsets ->
       Column(
           modifier = Modifier.fillMaxWidth().padding(paddingInsets),
           verticalArrangement = Arrangement.Center,

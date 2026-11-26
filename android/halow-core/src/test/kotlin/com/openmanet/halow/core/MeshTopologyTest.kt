@@ -3,6 +3,7 @@ package com.openmanet.halow.core
 
 import com.openmanet.halow.core.batman.BatmanNode.OriginatorInfo
 import com.openmanet.halow.core.mesh.LinkHealth
+import com.openmanet.halow.core.mesh.LinkInfo
 import com.openmanet.halow.core.mesh.MeshTopology
 import com.openmanet.halow.core.openmanet.GeoPosition
 import com.openmanet.halow.core.openmanet.NodeRecord
@@ -12,19 +13,33 @@ import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 class MeshTopologyTest {
-    private fun orig(mac: String, direct: Boolean = true, kbps: Int = 3000, silent: Long = 500, clients: List<String> = emptyList(), gw: Boolean = false) =
-        OriginatorInfo(mac, direct, kbps, silent, clients, gw)
+    private fun orig(mac: String, direct: Boolean = true, silent: Long = 500, clients: List<String> = emptyList(), gw: Boolean = false) =
+        OriginatorInfo(mac, direct, 400, silent, clients, gw)
+
+    private fun link(mcs: Int = 7, ok: Int? = 95) = LinkInfo(mcs, 6500, ok)
 
     @Test
-    fun `health follows silence first, then the throughput estimate`() {
-        assertEquals(LinkHealth.GOOD, MeshTopology.health(500, 3000))
-        assertEquals(LinkHealth.GOOD, MeshTopology.health(500, MeshTopology.GOOD_KBPS))
-        assertEquals(LinkHealth.FAIR, MeshTopology.health(500, MeshTopology.GOOD_KBPS - 1))
-        assertEquals(LinkHealth.FAIR, MeshTopology.health(500, MeshTopology.FAIR_KBPS))
-        assertEquals(LinkHealth.POOR, MeshTopology.health(500, MeshTopology.FAIR_KBPS - 1))
-        assertEquals(LinkHealth.LOST, MeshTopology.health(500, 0), "no usable path")
-        assertEquals(LinkHealth.LOST, MeshTopology.health(MeshTopology.LOST_AFTER_MS + 1, 5000), "silent too long, whatever the last estimate was")
-        assertEquals(LinkHealth.GOOD, MeshTopology.health(MeshTopology.LOST_AFTER_MS, 5000), "right at the limit is still present")
+    fun `a direct link is judged by delivery and rate`() {
+        assertEquals(LinkHealth.GOOD, MeshTopology.health(500, true, link(7, 95)))
+        assertEquals(LinkHealth.GOOD, MeshTopology.health(500, true, link(MeshTopology.GOOD_MIN_MCS, MeshTopology.GOOD_DELIVERY)))
+        assertEquals(LinkHealth.FAIR, MeshTopology.health(500, true, link(7, MeshTopology.GOOD_DELIVERY - 1)))
+        assertEquals(LinkHealth.FAIR, MeshTopology.health(500, true, link(MeshTopology.GOOD_MIN_MCS - 1, 99)), "works, but only at a slow rate")
+        assertEquals(LinkHealth.FAIR, MeshTopology.health(500, true, link(3, MeshTopology.POOR_DELIVERY)))
+        assertEquals(LinkHealth.POOR, MeshTopology.health(500, true, link(3, MeshTopology.POOR_DELIVERY - 1)))
+    }
+
+    @Test
+    fun `a neighbour with nothing measured yet counts as good, and one not enough tried too`() {
+        assertEquals(LinkHealth.GOOD, MeshTopology.health(500, true, null))
+        assertEquals(LinkHealth.GOOD, MeshTopology.health(500, true, link(7, null)))
+    }
+
+    @Test
+    fun `a node reached through another is fair, and silence beats everything`() {
+        assertEquals(LinkHealth.FAIR, MeshTopology.health(500, false, null))
+        assertEquals(LinkHealth.LOST, MeshTopology.health(MeshTopology.LOST_AFTER_MS + 1, true, link()))
+        assertEquals(LinkHealth.LOST, MeshTopology.health(MeshTopology.LOST_AFTER_MS + 1, false, null))
+        assertEquals(LinkHealth.GOOD, MeshTopology.health(MeshTopology.LOST_AFTER_MS, true, link()), "right at the limit is still present")
     }
 
     @Test
@@ -50,20 +65,20 @@ class MeshTopologyTest {
     }
 
     @Test
-    fun `hops, rate and ordering`() {
+    fun `hops, link and ordering`() {
         val radios = listOf(
-            orig("aa:00:00:00:00:03", direct = false, kbps = 900, clients = listOf("c3")),
-            orig("aa:00:00:00:00:01", direct = true, kbps = 3500, clients = listOf("c1")),
-            orig("aa:00:00:00:00:02", direct = true, kbps = 0, silent = 120_000, clients = listOf("c2")),
-            orig("aa:00:00:00:00:04", direct = true, kbps = 1000, clients = listOf("c4")),
+            orig("aa:00:00:00:00:03", direct = false, clients = listOf("c3")),
+            orig("aa:00:00:00:00:01", direct = true, clients = listOf("c1")),
+            orig("aa:00:00:00:00:02", direct = true, silent = 120_000, clients = listOf("c2")),
+            orig("aa:00:00:00:00:04", direct = true, clients = listOf("c4")),
         )
         val recs = listOf("c1" to "zulu", "c2" to "alpha", "c3" to "bravo", "c4" to "charlie").map { (m, h) -> NodeRecord(m, h, "10.41.1.${m.last()}") }
-        val out = MeshTopology.build(radios, recs) { if (it.endsWith("01")) "MCS7" else "MCS2" }
+        val out = MeshTopology.build(radios, recs) { if (it.endsWith("01")) link(7, 95) else link(1, 60) }
         // present nodes first, nearest first, then by name; the lost one goes last
         assertEquals(listOf("charlie", "zulu", "bravo", "alpha"), out.map { it.name })
         assertEquals(1, out.first { it.name == "zulu" }.hops); assertEquals(2, out.first { it.name == "bravo" }.hops)
-        assertEquals("MCS7", out.first { it.name == "zulu" }.rate); assertEquals("MCS2", out.first { it.name == "charlie" }.rate)
-        assertNull(out.first { it.name == "bravo" }.rate, "a rate belongs to a direct link only")
+        assertEquals(7, out.first { it.name == "zulu" }.link!!.mcs); assertEquals(1, out.first { it.name == "charlie" }.link!!.mcs)
+        assertNull(out.first { it.name == "bravo" }.link, "a measured link belongs to a direct neighbour only")
         assertEquals(LinkHealth.LOST, out.last().health)
     }
 
@@ -71,6 +86,7 @@ class MeshTopologyTest {
     fun `text helpers`() {
         assertEquals("640 kbit/s", MeshTopology.speedText(640))
         assertEquals("1.2 Mbit/s", MeshTopology.speedText(1200))
+        assertEquals("MCS7 · 6.5 Mbit/s", MeshTopology.linkText(link()))
         assertEquals("now", MeshTopology.agoText(900)); assertEquals("12 s", MeshTopology.agoText(12_400)); assertEquals("3 min", MeshTopology.agoText(190_000))
     }
 }
