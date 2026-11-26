@@ -29,13 +29,15 @@ OpenRoute turns an Android phone into a node of an OpenMANET mesh radio network.
 
 ## Install
 
-Get the signed APK from [Releases](../../releases/latest) and sideload it. Updates install over the top as long as they come from this repo's releases (same signing key).
+Get the signed APK and the how-to guide (PDF, with screenshots of every screen) from [Releases](../../releases/latest) and sideload the APK. Updates install over the top as long as they come from this repo's releases (same signing key).
 
 Before installing on a new phone, check the download against the SHA-256 in the release notes, and the signing certificate against this fingerprint (`apksigner verify --print-certs OpenRoute-<version>.apk`):
 
 ```
 a6b6ef03e61ff7d06a11386dc685e793a1c5aba6a2f9f926dd5bfe63441c990a
 ```
+
+**Radio firmware (first time only).** The chip vendor's firmware can't be redistributed, so the release APK does not contain it. Get `mm8108b2-flm-rl.bin` (or `mm8108b2-rl.bin`) and the `bcf_*.bin` calibration files from Morse Micro, copy them to the phone, then open **Tools** → **HaLow radio** → **Firmware and board file** and pick each one. The right calibration file is chosen from the dongle's board type. You do this once; the app keeps the files.
 
 ## Set up the dongle
 
@@ -98,7 +100,7 @@ Recommended: Android Settings → VPN → OpenRoute → **Always-on VPN**, and b
 With the LongWave dongle as the mesh link, every main screen has a strip on top (mesh status, transmit power, battery) and four tabs below:
 
 - **Status.** A status board with one tile per link: **Halow radio**, **Mesh** (the status above), **Tailnet** (secure / devices online) and **Internet** (which network apps are using, and whether rescue is carrying them). Tap a tile for details. Other devices on the tailnet are listed by name and online state only, and a device's addresses are masked until you tap **Show**.
-- **Network.** Every node the mesh knows, as a **graph** (this node in the middle, nodes heard directly on the inner ring, nodes reached through others on the outer ring, dashed), a **table** (node, hops, link, last heard) or a **map** (nodes that publish their position, north up, with a scale bar). Link colour is green, amber or red from what the radio measures: the rate in use and how often frames get through. Tap a node for its address, air rate, delivery and last-heard time. The air rate is the radio's speed, not file-transfer speed.
+- **Network.** Every node the mesh knows, as a **graph**, a **table** (node, hops, link, last heard) or a **map** (nodes that publish their position, north up, with a scale bar). The graph shows where this node sits and who can reach whom: this node is in the middle, the nodes it hears directly are on the inner ring, and a node reached through another sits further out on that node's side, with a line between them. The links between the *other* nodes come from what each node says it hears (every OpenMANET node publishes this already, and the phone adds its own to the packet it already sends), so finding them costs no extra radio traffic. A solid line is a link that was measured or reported; a dashed one is only known to go that way. Link colour is green, amber or red: for this phone's own links from what the radio measures (the rate in use and how often frames get through), for the others from the speed the other node reports. Tap a node to see its address, how it is reached, which nodes it hears, air rate, delivery and last-heard time, and its links are highlighted. The air rate is the radio's speed, not file-transfer speed.
 - **Radio.** This node (name, address, channel, how long the radio has been up), the saved networks as chips, the active network's settings at a glance, and the buttons to edit, add, share, join or leave.
 - **Tools.** The survey, mesh settings, the dongle page, the node web GUI and app settings.
 
@@ -107,7 +109,7 @@ With the LongWave dongle as the mesh link, every main screen has a strip on top 
 - **Radio driver** (`android/halow-core`). A userspace driver for the MM8108 over USB: firmware boot, the command channel, the transmit/receive queues, rate control from the firmware's transmit status, and recovery (a USB reset and reboot when the radio stops answering).
 - **Mesh.** `wpa_supplicant` (built from the chip vendor's fork, `android/native/wpas`) runs as a child process and does SAE and the 802.11s peer links; the driver is its backend. A batman-adv node (BATMAN_V) in Kotlin carries the traffic, and a small host stack (ARP, DHCP, ICMP, UDP, plus IPv6 link-local for the node data sharing) gives the phone its address.
 - **Addresses.** The phone asks the mesh's gateway for an address. With no DHCP server it chooses one from its MAC, clear of every address and DHCP pool the other nodes announce, and replaces it as soon as a server answers.
-- **Node data sharing.** The phone publishes a node record (name, address, optional position) and reads the other nodes' records, in the format the OpenMANET nodes use.
+- **Node data sharing.** The phone publishes a node record (name, address, optional position) and a neighbour record (the nodes it hears and the speed to each), and reads the other nodes' records, in the format the OpenMANET nodes use. The neighbour record goes in the same packet as the node record.
 - **Mesh routing** (`libtailscale/meshroute`). While a mesh link is up, its subnets are added to the VPN routes. Packets for them are pulled out of the VPN device and handed to a userspace network stack that terminates each TCP/UDP flow and relays it over the mesh. Pings use an unprivileged ICMP socket bound to the mesh.
 - **Tailnet over the mesh** (`meshroute/conn.go`). While the mesh is up, the tunnel's UDP socket is paired with a second one bound to the mesh, and the phone's mesh address is advertised as a local endpoint, so peers on the radio find each other directly.
 - **Internet rescue** (*Keep internet on cellular*, on by default). The app's own tunnel traffic always uses the best working internet network. When the mesh link holds Android's default network without working internet, the app routes IPv4 internet through the VPN and relays it over cellular. It steps aside when a tailnet route covers the destination.
@@ -145,7 +147,7 @@ keyPassword=...
 
 **Keep the keystore safe.** Phones only accept updates signed with the same key; if it is lost, every device has to uninstall and reinstall. Bump `openRouteVersion` in `android/build.gradle.kts` for each release.
 
-The radio's firmware and calibration files come from the chip vendor and are not in this repository. Put them in `android/radio-assets/radio/` before building; they are bundled into the APK at build time. The mesh program for each phone CPU is built with `android/native/wpas/build.sh` (`ABI=arm64-v8a`, the default, or `ABI=armeabi-v7a`).
+The radio's firmware and calibration files come from the chip vendor and are not in this repository. A build without them works (import the files in the app, see *Install*). To bundle them into your own build, put them in `android/radio-assets/radio/` before building. The mesh program for each phone CPU is built with `android/native/wpas/build.sh` (`ABI=arm64-v8a`, the default, or `ABI=armeabi-v7a`).
 
 ## Field test checklist
 
@@ -164,7 +166,7 @@ The radio's firmware and calibration files come from the chip vendor and are not
 ## Known limits
 
 - Speed is that of the radio channel: about 1–2 Mbit/s of TCP on a 2 MHz channel, with a ceiling of about 4–5 Mbit/s there.
-- Transmit power is capped by the dongle's calibration file (24 dBm on US channels with the bundled file).
+- Transmit power is capped by the dongle's calibration file (24 dBm on US channels with the vendor's file).
 - IPv4 only for apps on the mesh. On the dongle link, the multicast groups listed in Mesh settings are carried through the VPN; on Ethernet and Wi-Fi links multicast stays native on the radio interface. UDP broadcast to the mesh isn't relayed.
 - Mesh routing applies while the VPN is on.
 - Mesh nodes' own DNS names aren't resolved; use their IP addresses.
