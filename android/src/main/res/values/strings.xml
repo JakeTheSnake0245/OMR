@@ -513,7 +513,7 @@
     <string name="dash_sum_setup">Set up your radio network</string>
     <string name="dash_setup_detail">The dongle is ready. It needs a network to join.</string>
     <string name="dash_setup_title">Choose your network</string>
-    <string name="dash_setup_body">Enter the network name and password, then pick the channel, bandwidth and power. The radio firmware is already built in.</string>
+    <string name="dash_setup_body">Enter the network name and password, then pick the channel, bandwidth and power.</string>
     <string name="dash_setup_button">Set up</string>
     <string name="dash_banner_custom_server">Use your own server</string>
     <string name="dash_banner_vpn_title">Allow the VPN</string>
