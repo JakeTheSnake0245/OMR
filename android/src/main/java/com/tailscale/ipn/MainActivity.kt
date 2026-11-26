@@ -90,6 +90,7 @@ import com.tailscale.ipn.ui.view.MeshShell
 import com.tailscale.ipn.ui.view.MeshView
 import com.tailscale.ipn.ui.view.NetworkView
 import com.tailscale.ipn.ui.view.RadioTabView
+import com.tailscale.ipn.ui.view.SetupView
 import com.tailscale.ipn.ui.view.ToolsView
 import com.tailscale.ipn.ui.view.MullvadExitNodePicker
 import com.tailscale.ipn.ui.view.MullvadExitNodePickerList
@@ -355,7 +356,7 @@ class MainActivity : ComponentActivity() {
                       },
                       onNavigateToMesh = { navController.navigate("mesh") },
                       onNavigateToHaLow = { navController.navigate("halow") },
-                      onNavigateToRadio = { navController.navigate("halowRadio") },
+                      onNavigateToRadio = { navController.navigate("setup") },
                       onNavigateToCustomControl = {
                         navController.navigate("loginWithCustomControl")
                       },
@@ -516,7 +517,19 @@ class MainActivity : ComponentActivity() {
                     backTo("userSwitcher"),
                 )
               }
-              composable("radio") { RadioTabView(onEdit = { navController.navigate("halowRadio") }) }
+              composable("radio") {
+                RadioTabView(
+                    onEdit = { navController.navigate("halowRadio") },
+                    onAdd = { navController.navigate("setup") },
+                )
+              }
+              composable("setup") {
+                SetupView(
+                    onDone = { navController.navigate("main") { popUpTo("main") { inclusive = false } } },
+                    onCustom = { navController.navigate("halowRadio") },
+                    onBack = { navController.popBackStack() },
+                )
+              }
               composable("network") { NetworkView(onOpenNode = { navController.navigate("halowNodes") }) }
               composable("tools") {
                 ToolsView(

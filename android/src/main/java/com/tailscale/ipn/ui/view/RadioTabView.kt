@@ -41,7 +41,7 @@ import com.tailscale.ipn.ui.util.Lists
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-fun RadioTabView(onEdit: () -> Unit) {
+fun RadioTabView(onEdit: () -> Unit, onAdd: () -> Unit = onEdit) {
   val context = LocalContext.current
   val mesh by MeshController.state.collectAsState()
   val radio by HaLow.ui.collectAsState()
@@ -118,7 +118,8 @@ fun RadioTabView(onEdit: () -> Unit) {
       }
       item("actions") {
         Row(Modifier.padding(16.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-          Button(onClick = onEdit) { Text(stringResource(if (active == null) R.string.radio_add else R.string.radio_edit)) }
+          Button(onClick = if (active == null) onAdd else onEdit) { Text(stringResource(if (active == null) R.string.radio_add else R.string.radio_edit)) }
+          if (active != null) OutlinedButton(onClick = onAdd) { Text(stringResource(R.string.radio_add)) }
           if (active != null) {
             OutlinedButton(onClick = { if (running) MeshController.stop() else MeshController.start() }) {
               Text(stringResource(if (running) R.string.halow_mesh_stop else R.string.halow_mesh_start))
