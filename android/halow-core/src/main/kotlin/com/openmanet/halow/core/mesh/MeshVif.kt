@@ -529,6 +529,9 @@ class MeshVif(
     /** What each neighbour's rate is at now, for the diagnostics line. */
     fun rateSummary(): String = rates.describe()
 
+    /** The rate in use to one neighbour, by its radio address ("MCS7"), if any frame has gone to it. */
+    fun rateOf(neighbourMac: String): String? = rates.rateOf(neighbourMac)
+
     /**
      * `struct morse_skb_tx_status` (skb_header.h): flags u32, pkt_id u32, tid, channel, per-attempt A-MPDU and
      * missing-block-ack bitmaps (u8 each), then four (rate code u32, tries u8) pairs, packed. Not acknowledged when

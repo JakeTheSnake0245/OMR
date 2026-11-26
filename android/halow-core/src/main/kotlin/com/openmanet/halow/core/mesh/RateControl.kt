@@ -86,6 +86,10 @@ class RateControl(
             "${p.key.takeLast(5)}=MCS${ranked(p).first()}" + (if (total > 0) " ${(100 * p.acked / total)}%ok" else "")
         }
 
+    /** The rate this neighbour's link is best at now ("MCS7"), or null if no frame has been sent to it yet. */
+    @Synchronized
+    fun rateOf(mac: String): String? = peers[mac.lowercase()]?.let { "MCS${ranked(it).first()}" }
+
     private fun speedOf(m: Int) = speed[m]
 
     /** MCS ranked by expected throughput, best first; a rate that almost never gets through counts as dead. */

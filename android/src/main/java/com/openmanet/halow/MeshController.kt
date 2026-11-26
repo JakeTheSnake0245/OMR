@@ -9,6 +9,8 @@ import com.openmanet.halow.core.batman.MeshVifTransport
 import com.openmanet.halow.core.mesh.AutoStart
 import com.openmanet.halow.core.mesh.MeshData
 import com.openmanet.halow.core.mesh.MeshLinkStatus
+import com.openmanet.halow.core.mesh.MeshNode
+import com.openmanet.halow.core.mesh.MeshTopology
 import com.openmanet.halow.core.mesh.MeshVif
 import com.openmanet.halow.core.mesh.WpasBridgeServer
 import com.openmanet.halow.core.net.Cot
@@ -79,6 +81,16 @@ object MeshController {
       val nodes: Int = 0,
       /** What the mesh is doing in plain terms: off, starting, looking, no peers found, connected... (MeshLinkStatus). */
       val kind: MeshLinkStatus.Kind = MeshLinkStatus.Kind.OFF,
+      /** Every other node the mesh knows, with its name, address, link health and hops (for the Network screens). */
+      val topology: List<MeshNode> = emptyList(),
+      /** The power the radio transmits at now, in dBm (null until the mesh has set it). */
+      val txDbm: Int? = null,
+      /** The channel in words, e.g. "US ch46 · 925.0 MHz · 2 MHz". */
+      val channelText: String? = null,
+      /** This node's own name as the other nodes see it. */
+      val selfName: String? = null,
+      /** This node's own address on the mesh (same as [address] once it has one). */
+      val selfMac: String? = null,
   )
 
   /** Preference (in MeshRouter's file) that turns on the loopback TAK gateway, a fallback. */
@@ -153,6 +165,9 @@ object MeshController {
 
     /** Since when the phone has had nobody in radio range and no node reachable (0: it has someone now). */
     @Volatile var aloneSinceMs = 0L
+
+    /** The channel in words, worked out when the mesh starts (e.g. "US ch46 · 925.0 MHz · 2 MHz"). */
+    @Volatile var channelText: String? = null
 
     /**
      * Data frames from the radio. They arrive on the thread that holds the radio's queue lock, and
@@ -241,6 +256,8 @@ object MeshController {
     val host = HostStack(clientMac, node::sendEthernet, log = HaLowLog::line)
     host.ipSink = { packet -> packetSink?.invoke(packet) }
     val r = Run(profile, vif, node, host, socket, conf)
+    r.channelText =
+        resolved.channel.let { "${it.country} ch${it.channel} · ${it.freqKhz / 1000.0} MHz · ${it.opBwMhz} MHz" }
     // IPv6 goes to the node-side stack (alfred), everything else to the IPv4 host
     node.ethernetSink = { f ->
       if (f.size >= Inet.ETH_HLEN && Inet.u16(f, 12) == Ipv6Host.ETH_IPV6) r.ipv6.onFrame(f) else host.onEthernet(f)
@@ -572,13 +589,17 @@ object MeshController {
     }
   }
 
+  /** The name this phone goes by on the mesh: "openroute-" and the last four hex digits of its address. */
+  private fun nodeName(mac: ByteArray) =
+      "openroute-" + NodeAddressing.macText(mac).takeLast(5).replace(":", "")
+
   /** What this phone publishes about itself as a node; null until it has an address on the mesh. */
   private fun nodeRecord(r: Run): NodeRecord? {
     val ip = r.host.ip.takeIf { it != 0 }?.let(Inet::ipString) ?: return null
     val mac = NodeAddressing.macText(r.host.mac)
     return NodeRecord(
         mac = mac,
-        hostname = "openroute-" + mac.takeLast(5).replace(":", ""),
+        hostname = nodeName(r.host.mac),
         ipaddr = ip,
         position = NodePosition.current(),
     )
@@ -717,6 +738,11 @@ object MeshController {
               selfAssigned = r.host.selfAssigned,
               nodes = nodes,
               kind = kind,
+              topology = MeshTopology.build(r.node.snapshot(), r.alfred.peers(), r.vif::rateOf),
+              txDbm = r.appliedTxDbm?.let { Math.floor(it).toInt() },
+              channelText = r.channelText,
+              selfName = nodeName(r.host.mac),
+              selfMac = NodeAddressing.macText(r.host.mac),
           )
     }
   }
