@@ -1,12 +1,13 @@
 #!/usr/bin/env bash
-# Cross-build Morse Micro's hostap wpa_supplicant (BSD license) with OpenSSL for Android arm64.
+# Cross-build Morse Micro's hostap wpa_supplicant (BSD license) with OpenSSL for Android: arm64 (default) or, with
+# ABI=armeabi-v7a, for the phones that only run 32-bit apps (some older Android 9 devices).
 #
 # wpa_supplicant owns SAE, AMPE and the 802.11s peer-link state machine; halow-core supplies the
 # "mac80211 side" through the custom `halow` driver backend (driver_halow.c) over a local socket.
 # The resulting PIE executable is packaged as a native library so Android lets the app exec it.
 #
-# Usage: build.sh [fetch|openssl|wpas|all]   (default: all)
-# Env:   ANDROID_NDK_HOME (default $ANDROID_HOME/ndk/23.2.8568313), BUILD_DIR, OUT_DIR
+# Usage: [ABI=arm64-v8a|armeabi-v7a] build.sh [fetch|openssl|wpas|all]   (default: all)
+# Env:   ANDROID_NDK_HOME (default $ANDROID_HOME/ndk/23.2.8568313), BUILD_DIR, OUT_DIR, ABI
 set -euo pipefail
 
 HERE="$(cd "$(dirname "$0")" && pwd)"
@@ -18,7 +19,16 @@ OPENSSL_TAG=openssl-3.5.9 # 3.5 is an LTS line
 API=26                    # = app minSdk
 
 BUILD="${BUILD_DIR:-$HERE/.build}"
-OUT="${OUT_DIR:-$HERE/../../src/main/jniLibs/arm64-v8a}"
+# Which CPU: the OpenSSL target, the compiler triple, and a suffix that keeps each ABI's OpenSSL build apart
+ABI="${ABI:-arm64-v8a}"
+case "$ABI" in
+  arm64-v8a) OSSL_TARGET=android-arm64; TRIPLE=aarch64-linux-android; SUFFIX="" ;;
+  armeabi-v7a) OSSL_TARGET=android-arm; TRIPLE=armv7a-linux-androideabi; SUFFIX="-armv7" ;;
+  *) echo "unknown ABI '$ABI' (arm64-v8a or armeabi-v7a)" >&2; exit 2 ;;
+esac
+OSSL_SRC="$BUILD/openssl-src$SUFFIX"
+OSSL_OUT="$BUILD/openssl$SUFFIX"
+OUT="${OUT_DIR:-$HERE/../../src/main/jniLibs/$ABI}"
 NDK="${ANDROID_NDK_HOME:-${ANDROID_HOME:-$HOME/Library/Android/sdk}/ndk/23.2.8568313}"
 case "$(uname -s)" in
   Darwin) HOST_TAG=darwin-x86_64 ;;
@@ -36,8 +46,13 @@ fetch() {
   if [ ! -d "$BUILD/hostap/.git" ]; then
     git clone --quiet --depth 1 --branch "$HOSTAP_TAG" "$HOSTAP_URL" "$BUILD/hostap"
   fi
-  if [ ! -d "$BUILD/openssl-src/.git" ]; then
-    git clone --quiet --depth 1 --branch "$OPENSSL_TAG" "$OPENSSL_URL" "$BUILD/openssl-src"
+  if [ ! -d "$OSSL_SRC/.git" ]; then
+    if [ -n "$SUFFIX" ] && [ -d "$BUILD/openssl-src/.git" ]; then
+      # OpenSSL builds in its source tree: a second ABI gets its own clean copy of the first one's checkout
+      git clone --quiet "$BUILD/openssl-src" "$OSSL_SRC"
+    else
+      git clone --quiet --depth 1 --branch "$OPENSSL_TAG" "$OPENSSL_URL" "$OSSL_SRC"
+    fi
   fi
   # Our patch set (idempotent): driver registration, plus the l2_packet stub keeping the radio's own address.
   # Then the driver source itself.
@@ -50,11 +65,11 @@ fetch() {
 }
 
 build_openssl() {
-  [ -f "$BUILD/openssl/lib/libcrypto.a" ] && return 0
-  ( cd "$BUILD/openssl-src"
-    ./Configure android-arm64 -D__ANDROID_API__=$API \
+  [ -f "$OSSL_OUT/lib/libcrypto.a" ] && return 0
+  ( cd "$OSSL_SRC"
+    ./Configure "$OSSL_TARGET" -D__ANDROID_API__=$API \
       no-shared no-tests no-apps no-docs no-engine no-dso no-comp no-ssl3 no-legacy \
-      --prefix="$BUILD/openssl" --libdir=lib
+      --prefix="$OSSL_OUT" --libdir=lib
     make -j"$JOBS" build_libs
     make install_dev )
 }
@@ -66,10 +81,10 @@ build_wpas() {
     make clean >/dev/null 2>&1 || true
     # The Morse fork names its binaries wpa_supplicant_s1g / wpa_cli_s1g, and its Makefile adds
     # -Werror through EXTRA_CFLAGS; setting EXTRA_CFLAGS on the command line replaces that.
-    CC="aarch64-linux-android${API}-clang" \
-    CFLAGS="-O2 -fPIE -I$BUILD/openssl/include" \
+    CC="${TRIPLE}${API}-clang" \
+    CFLAGS="-O2 -fPIE -I$OSSL_OUT/include" \
     LDFLAGS="-pie" \
-    LIBS="-L$BUILD/openssl/lib -lssl -lcrypto -llog" \
+    LIBS="-L$OSSL_OUT/lib -lssl -lcrypto -llog" \
     LIBS_c="" LIBS_p="" \
     make -j"$JOBS" EXTRA_CFLAGS="-Wno-error -Wno-unused-parameter" wpa_supplicant_s1g )
   mkdir -p "$OUT"

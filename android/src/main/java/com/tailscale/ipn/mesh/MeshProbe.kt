@@ -8,7 +8,7 @@ import android.net.Network
 import android.os.SystemClock
 import android.system.Os
 import android.system.OsConstants
-import android.system.StructTimeval
+import android.system.StructPollfd
 import java.net.ConnectException
 import java.net.Inet4Address
 import java.net.InetAddress
@@ -38,21 +38,24 @@ object MeshProbe {
       val fd = Os.socket(OsConstants.AF_INET, OsConstants.SOCK_DGRAM, OsConstants.IPPROTO_ICMP)
       try {
         net.bindSocket(fd)
-        Os.setsockoptTimeval(
-            fd,
-            OsConstants.SOL_SOCKET,
-            OsConstants.SO_RCVTIMEO,
-            StructTimeval.fromMillis(timeoutMs.toLong()),
-        )
         Os.connect(fd, addr, 0)
         // Echo request; the kernel fills in the identifier and checksum.
         val msg = ByteArray(16)
         msg[0] = 8
         val t0 = SystemClock.elapsedRealtime()
         Os.write(fd, msg, 0, msg.size)
-        val buf = ByteArray(1500)
-        val n = Os.read(fd, buf, 0, buf.size)
-        if (n >= 8 && buf[0].toInt() == 0) SystemClock.elapsedRealtime() - t0 else null
+        // Wait for the reply with poll, which every Android version has. (A receive timeout set with
+        // Os.setsockoptTimeval would be simpler, but that call only exists on Android 10 and later.)
+        val pfd = StructPollfd()
+        pfd.fd = fd
+        pfd.events = OsConstants.POLLIN.toShort()
+        if (Os.poll(arrayOf(pfd), timeoutMs) <= 0) {
+          null
+        } else {
+          val buf = ByteArray(1500)
+          val n = Os.read(fd, buf, 0, buf.size)
+          if (n >= 8 && buf[0].toInt() == 0) SystemClock.elapsedRealtime() - t0 else null
+        }
       } finally {
         try {
           Os.close(fd)
