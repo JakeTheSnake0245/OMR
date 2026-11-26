@@ -12,34 +12,81 @@ import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 class MeshLayoutTest {
+    private val me = "self"
+    private fun place(ids: List<String>, vararg links: Pair<String, String>) = MeshLayout.place(ids, links.toList(), me)
+    private fun r(p: MeshLayout.Pt) = hypot(p.x, p.y)
+
     @Test
-    fun `direct nodes sit on the inner ring, others on the outer one, in input order`() {
-        val p = MeshLayout.graph(listOf(1, 2, 1, 1, 2))
-        assertEquals(5, p.size)
-        listOf(0, 2, 3).forEach { assertEquals(MeshLayout.NEAR_RING, hypot(p[it].x, p[it].y), 1e-9) }
-        listOf(1, 4).forEach { assertEquals(MeshLayout.FAR_RING, hypot(p[it].x, p[it].y), 1e-9) }
+    fun `this node is in the middle, its links on the inner ring and what is behind them on the outer one`() {
+        val p = place(listOf("a", "b", "c"), me to "a", me to "b", "a" to "c")
+        assertEquals(0.0, r(p.getValue(me)), 1e-9)
+        assertEquals(MeshLayout.NEAR_RING, r(p.getValue("a")), 1e-9)
+        assertEquals(MeshLayout.NEAR_RING, r(p.getValue("b")), 1e-9)
+        assertEquals(MeshLayout.FAR_RING, r(p.getValue("c")), 1e-9)
     }
 
     @Test
-    fun `the first node of a ring is straight up and the rest are spread evenly`() {
-        val p = MeshLayout.graph(listOf(1, 1, 1, 1))
-        assertEquals(0.0, p[0].x, 1e-9); assertTrue(p[0].y < 0, "up is negative y")
-        assertEquals(MeshLayout.NEAR_RING, p[1].x, 1e-9, "a quarter turn clockwise is to the right")
-        assertEquals(0.0, p[2].x, 1e-9); assertTrue(p[2].y > 0)
+    fun `a node behind another lies in the same direction, so the line between them runs outward`() {
+        val p = place(listOf("a", "b", "c"), me to "a", me to "b", "b" to "c")
+        val b = p.getValue("b"); val c = p.getValue("c")
+        val cos = (b.x * c.x + b.y * c.y) / (r(b) * r(c))
+        assertTrue(cos > 0.99, "c is straight out from b: $cos")
+    }
+
+    @Test
+    fun `the first node of the inner ring is straight up and the rest are spread evenly`() {
+        val p = place(listOf("a", "b", "c", "d"), me to "a", me to "b", me to "c", me to "d")
+        assertEquals(0.0, p.getValue("a").x, 1e-9); assertTrue(p.getValue("a").y < 0, "up is negative y")
+        assertEquals(MeshLayout.NEAR_RING, p.getValue("b").x, 1e-9, "a quarter turn clockwise is to the right")
+        assertEquals(0.0, p.getValue("c").x, 1e-9); assertTrue(p.getValue("c").y > 0)
+    }
+
+    @Test
+    fun `two neighbours sit side by side so a link between them does not run through this node`() {
+        val p = place(listOf("a", "b"), me to "a", me to "b", "a" to "b")
+        val a = p.getValue("a"); val b = p.getValue("b")
+        // distance from the middle (0,0) to the line a-b
+        val d = abs(a.x * b.y - b.x * a.y) / hypot(b.x - a.x, b.y - a.y)
+        assertTrue(d > 0.25, "the a-b line passes well clear of the middle: $d")
     }
 
     @Test
     fun `nothing and one node`() {
-        assertTrue(MeshLayout.graph(emptyList()).isEmpty())
-        val one = MeshLayout.graph(listOf(1)).single()
+        assertEquals(setOf(me), place(emptyList()).keys)
+        val one = place(listOf("a"), me to "a").getValue("a")
         assertEquals(0.0, one.x, 1e-9); assertEquals(-MeshLayout.NEAR_RING, one.y, 1e-9)
     }
 
     @Test
-    fun `the outer ring is turned half a step so it does not line up with the inner one`() {
-        val p = MeshLayout.graph(listOf(1, 2))
-        assertEquals(0.0, p[0].x, 1e-9, "the inner node is at the top")
-        assertTrue(abs(p[1].x) > 0.1 || p[1].y > 0, "the outer node is not behind it: ${p[1]}")
+    fun `nodes behind the same node are spread apart, not drawn on top of each other`() {
+        val ids = listOf("a", "x", "y", "z")
+        val p = place(ids, me to "a", "a" to "x", "a" to "y", "a" to "z")
+        val outer = listOf("x", "y", "z").map { p.getValue(it) }
+        for (i in outer.indices) for (j in i + 1 until outer.size)
+            assertTrue(hypot(outer[i].x - outer[j].x, outer[i].y - outer[j].y) > 0.3, "$i and $j are apart")
+    }
+
+    @Test
+    fun `a node with no path to this one goes on the outer ring at the bottom`() {
+        val p = place(listOf("a", "gone"), me to "a")
+        assertEquals(MeshLayout.FAR_RING, r(p.getValue("gone")), 1e-9)
+        assertTrue(p.getValue("gone").y > 0.5, "bottom")
+    }
+
+    @Test
+    fun `a node reached two ways points between the two`() {
+        val p = place(listOf("a", "b", "c"), me to "a", me to "b", "a" to "c", "b" to "c")
+        val c = p.getValue("c")
+        val a = p.getValue("a"); val b = p.getValue("b")
+        // a and b are side by side at the top: c is reached through both, so it lies midway between their directions
+        assertTrue(abs(c.x) < 0.1 && c.y < 0, "c is straight out between them: $c ($a, $b)")
+    }
+
+    @Test
+    fun `the same mesh gives the same picture`() {
+        val ids = listOf("a", "b", "c", "d")
+        val l = arrayOf(me to "a", me to "b", "a" to "c", "b" to "d")
+        assertEquals(place(ids, *l), place(ids, *l))
     }
 
     @Test

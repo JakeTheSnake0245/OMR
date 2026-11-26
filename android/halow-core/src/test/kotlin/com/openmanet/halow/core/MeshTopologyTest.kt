@@ -4,9 +4,14 @@ package com.openmanet.halow.core
 import com.openmanet.halow.core.batman.BatmanNode.OriginatorInfo
 import com.openmanet.halow.core.mesh.LinkHealth
 import com.openmanet.halow.core.mesh.LinkInfo
+import com.openmanet.halow.core.mesh.LinkSource
+import com.openmanet.halow.core.mesh.MeshLink
 import com.openmanet.halow.core.mesh.MeshTopology
+import com.openmanet.halow.core.openmanet.BatmanNeighbor
 import com.openmanet.halow.core.openmanet.GeoPosition
+import com.openmanet.halow.core.openmanet.NeighborReport
 import com.openmanet.halow.core.openmanet.NodeRecord
+import com.openmanet.halow.core.openmanet.RadioNeighbor
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertNull
@@ -80,6 +85,87 @@ class MeshTopologyTest {
         assertEquals(7, out.first { it.name == "zulu" }.link!!.mcs); assertEquals(1, out.first { it.name == "charlie" }.link!!.mcs)
         assertNull(out.first { it.name == "bravo" }.link, "a measured link belongs to a direct neighbour only")
         assertEquals(LinkHealth.LOST, out.last().health)
+    }
+
+    // --- links ---------------------------------------------------------------------------------------------
+
+    private val me = "0c:bf:74:00:aa:01"
+    private val self = MeshTopology.SELF
+
+    private fun node(mac: String, direct: Boolean = true, silent: Long = 500, client: String = "c-$mac", via: String? = null) =
+        MeshTopology.build(listOf(OriginatorInfo(mac, direct, 400, silent, listOf(client), false, via)), emptyList()) { link() }.single()
+
+    private fun report(vararg heard: Pair<String, Long>, inactive: Long = 200) =
+        NeighborReport("x", "n", heard.map { RadioNeighbor(it.first, "wlh0", inactive, it.second) }, heard.map { BatmanNeighbor(it.first, "wlh0", it.second) })
+
+    private fun pairs(l: List<MeshLink>) = l.map { setOf(it.a, it.b) }.toSet()
+
+    @Test
+    fun `a node heard directly has a measured link to this one`() {
+        val a = node("aa:00:00:00:00:01")
+        val l = MeshTopology.links(me, listOf(a), emptyMap()).single()
+        assertEquals(setOf(self, a.radioMac), setOf(l.a, l.b)); assertEquals(LinkSource.MEASURED, l.source)
+        assertEquals(6500, l.kbps); assertEquals(LinkHealth.GOOD, l.health)
+    }
+
+    @Test
+    fun `what a node says it hears adds the links between the other nodes`() {
+        val base = node("aa:00:00:00:00:01"); val other = node("aa:00:00:00:00:02")
+        val reports = mapOf("c-aa:00:00:00:00:01" to report("aa:00:00:00:00:02" to 7100L, me to 6000L))
+        val links = MeshTopology.links(me, listOf(base, other), reports)
+        assertEquals(setOf(setOf(self, base.radioMac), setOf(self, other.radioMac), setOf(base.radioMac, other.radioMac)), pairs(links))
+        val reported = links.first { it.source == LinkSource.REPORTED }
+        assertEquals(7100, reported.kbps); assertEquals(LinkHealth.GOOD, reported.health)
+    }
+
+    @Test
+    fun `each pair is drawn once, the measured link winning over a report of the same one`() {
+        val base = node("aa:00:00:00:00:01")
+        val links = MeshTopology.links(me, listOf(base), mapOf("c-aa:00:00:00:00:01" to report(me to 100L)))
+        assertEquals(1, links.size); assertEquals(LinkSource.MEASURED, links.single().source)
+    }
+
+    @Test
+    fun `a node behind another with nothing published is joined to the one its traffic goes through`() {
+        val a = node("aa:00:00:00:00:01"); val far = node("aa:00:00:00:00:09", direct = false, via = "aa:00:00:00:00:01")
+        val links = MeshTopology.links(me, listOf(a, far), emptyMap())
+        assertEquals(setOf(setOf(self, a.radioMac), setOf(a.radioMac, far.radioMac)), pairs(links))
+        assertEquals(LinkSource.INFERRED, links.first { far.radioMac in setOf(it.a, it.b) }.source)
+    }
+
+    @Test
+    fun `a node with no next hop known is joined to this one rather than left floating`() {
+        val far = node("aa:00:00:00:00:09", direct = false)
+        assertEquals(setOf(setOf(self, far.radioMac)), pairs(MeshTopology.links(me, listOf(far), emptyMap())))
+    }
+
+    @Test
+    fun `a node not heard lately has no links, and a report about it is not believed`() {
+        val base = node("aa:00:00:00:00:01"); val gone = node("aa:00:00:00:00:02", silent = 60_000)
+        val links = MeshTopology.links(me, listOf(base, gone), mapOf("c-aa:00:00:00:00:01" to report(gone.radioMac to 5000L)))
+        assertEquals(setOf(setOf(self, base.radioMac)), pairs(links))
+    }
+
+    @Test
+    fun `a neighbour the reporting node has not heard for a while is not linked`() {
+        val base = node("aa:00:00:00:00:01"); val other = node("aa:00:00:00:00:02")
+        val stale = mapOf("c-aa:00:00:00:00:01" to report(other.radioMac to 5000L, inactive = MeshTopology.LOST_AFTER_MS + 1))
+        assertEquals(false, MeshTopology.links(me, listOf(base, other), stale).any { setOf(it.a, it.b) == setOf(base.radioMac, other.radioMac) })
+    }
+
+    @Test
+    fun `reports from nodes we do not know and neighbours we do not know are ignored`() {
+        val base = node("aa:00:00:00:00:01")
+        val reports = mapOf("c-unknown" to report(base.radioMac to 5000L), "c-aa:00:00:00:00:01" to report("ee:ee:ee:ee:ee:ee" to 5000L))
+        assertEquals(setOf(setOf(self, base.radioMac)), pairs(MeshTopology.links(me, listOf(base), reports)))
+    }
+
+    @Test
+    fun `a reported speed is judged good, fair or poor`() {
+        assertEquals(LinkHealth.GOOD, MeshTopology.reportedHealth(MeshTopology.REPORTED_GOOD_KBPS))
+        assertEquals(LinkHealth.FAIR, MeshTopology.reportedHealth(MeshTopology.REPORTED_GOOD_KBPS - 1))
+        assertEquals(LinkHealth.FAIR, MeshTopology.reportedHealth(MeshTopology.REPORTED_POOR_KBPS))
+        assertEquals(LinkHealth.POOR, MeshTopology.reportedHealth(MeshTopology.REPORTED_POOR_KBPS - 1))
     }
 
     @Test

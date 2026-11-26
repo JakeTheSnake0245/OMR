@@ -657,7 +657,11 @@
         <item quantity="one">%1$d node reachable, %2$d lost</item>
         <item quantity="other">%1$d nodes reachable, %2$d lost</item>
     </plurals>
-    <string name="net_hint">Tap a node for its details. Air rate is the radio speed in use, not file-transfer speed. Dashed lines go through another node; ★ is the gateway.</string>
+    <string name="net_hint">Lines are links: this phone measures its own; the others are what each node says it hears. Tap a node for its details, its speeds and what it reaches. Air rate is the radio speed in use, not file-transfer speed. Dashed lines are only known to go that way; ★ is the gateway.</string>
+    <string name="net_d_hears">Hears</string>
+    <string name="net_d_hears_none">nothing it reports</string>
+    <string name="net_d_via">through %1$s</string>
+    <string name="net_d_link_reported">%1$s (its own estimate)</string>
     <string name="net_you">you</string>
     <string name="net_via">via mesh</string>
     <string name="net_north">N ↑</string>

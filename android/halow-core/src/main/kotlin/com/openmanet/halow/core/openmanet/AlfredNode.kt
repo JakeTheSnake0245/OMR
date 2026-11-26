@@ -11,8 +11,9 @@ import com.openmanet.halow.core.net.Ipv6Host
  *    is known by its link-local address, and forgotten after 60 s of silence.
  *  - To be seen, it pushes its own records to one primary every 10 s (alfred's interval; the primary keeps data for 600 s
  *    and passes it to all the other primaries). Nothing is pushed until [publishing] is turned on and there is a primary to push to.
- *  - To see the others, it asks that primary for the node records (type 102) and the gateway record (type 100) every
- *    [REQUEST_INTERVAL_MS], and keeps what comes back. Answers are accepted only for requests it made.
+ *  - To see the others, it asks that primary for the node records (type 102), the gateway record (type 100) and the
+ *    neighbour records (type 103, who each node hears) every [REQUEST_INTERVAL_MS], and keeps what comes back. The
+ *    neighbour records are what let the Network tab draw the links between the other nodes without sending a thing to them. Answers are accepted only for requests it made.
  *
  * It never announces itself as a primary and so never receives anyone's sync traffic. Everything it learns is available as
  * [peers] and [gateways], and [peerNodes] in the form [NodeAddressing] wants. Drive it with [tick] about once a second.
@@ -29,6 +30,9 @@ class AlfredNode(
     /** What this node publishes as itself (type 102), or null while it has nothing to say yet (no address, no name). */
     @Volatile var identity: (() -> NodeRecord?)? = null
 
+    /** Who this node hears (type 103), published in the same push as [identity]; null while there is nothing to say. */
+    @Volatile var neighbours: (() -> NeighborReport?)? = null
+
     /** Off: only listen and ask (nothing is pushed). On: also publish [identity] every 10 s. */
     @Volatile var publishing = false
 
@@ -42,6 +46,7 @@ class AlfredNode(
     private val pending = HashMap<Int, Pending>()
     private val nodes = HashMap<String, Seen<NodeRecord>>()
     private val gateways = HashMap<String, Seen<GatewayRecord>>()
+    private val reports = HashMap<String, Seen<NeighborReport>>()
     private var lastPushMs = 0L
     private var lastRequestMs = 0L
     private var lastPrimary: String? = null
@@ -78,6 +83,10 @@ class AlfredNode(
 
     @Synchronized
     fun gateways(): List<GatewayRecord> = gateways.values.map { it.value }
+
+    /** What the other nodes say they hear, by the address each publishes under (the same as its node record's MAC). */
+    @Synchronized
+    fun reports(): Map<String, NeighborReport> = reports.mapValues { it.value.value }
 
     @Synchronized
     fun peerNodes(): List<PeerNode> = nodes.values.map { it.value.toPeer() }
@@ -123,7 +132,8 @@ class AlfredNode(
             // the first record of each kind from each node, as it came: lets a person compare it with what this client would send
             val again = when (r.type) {
                 OpenManetRecords.TYPE_NODE -> OpenManetRecords.decodeNode(r.payload)?.let(OpenManetRecords::encodeNode)
-                else -> OpenManetRecords.decodeGateway(r.payload)?.let(OpenManetRecords::encodeGateway)
+                OpenManetRecords.TYPE_GATEWAY -> OpenManetRecords.decodeGateway(r.payload)?.let(OpenManetRecords::encodeGateway)
+                else -> r.payload
             }
             log("alfred: first record type ${r.type} from $key raw=${Ipv6Host.hex(r.payload)} " +
                 if (again == null) "(does not decode)" else if (again.contentEquals(r.payload)) "(re-encodes identically)" else "(re-encodes differently: ${Ipv6Host.hex(again)})")
@@ -138,6 +148,11 @@ class AlfredNode(
                 val g = OpenManetRecords.decodeGateway(r.payload) ?: run { count("rx.record.bad"); return }
                 gateways[key] = Seen(g, nowMs())
             }
+            OpenManetRecords.TYPE_MESH_NEIGHBORS -> {
+                val n = OpenManetRecords.decodeNeighbors(r.payload) ?: run { count("rx.record.bad"); return }
+                if (r.source.contentEquals(mac)) return // ourselves
+                reports[key] = Seen(n, nowMs())
+            }
         }
     }
 
@@ -151,6 +166,7 @@ class AlfredNode(
         pending.values.removeAll { now - it.sentMs > REQUEST_TIMEOUT_MS }
         nodes.values.removeAll { now - it.updatedMs > EXPIRY_MS }
         gateways.values.removeAll { now - it.updatedMs > EXPIRY_MS }
+        reports.values.removeAll { now - it.updatedMs > EXPIRY_MS }
         val primary = chosen()
         val key = primary?.let { Ipv6Host.hex(it.address) }
         if (key != lastPrimary) {
@@ -164,7 +180,7 @@ class AlfredNode(
         }
         if (now - lastRequestMs >= REQUEST_INTERVAL_MS) {
             lastRequestMs = now
-            for (type in intArrayOf(OpenManetRecords.TYPE_NODE, OpenManetRecords.TYPE_GATEWAY)) request(primary, type)
+            for (type in intArrayOf(OpenManetRecords.TYPE_NODE, OpenManetRecords.TYPE_GATEWAY, OpenManetRecords.TYPE_MESH_NEIGHBORS)) request(primary, type)
         }
     }
 
@@ -173,8 +189,13 @@ class AlfredNode(
 
     private fun push(to: Primary) {
         val me = identity?.invoke() ?: return
-        val record = AlfredRecord(mac, OpenManetRecords.TYPE_NODE, OpenManetRecords.VERSION, OpenManetRecords.encodeNode(me))
-        for (datagram in Alfred.encodePush(random.nextInt(0x10000), listOf(record))) {
+        val records = ArrayList<AlfredRecord>()
+        records += AlfredRecord(mac, OpenManetRecords.TYPE_NODE, OpenManetRecords.VERSION, OpenManetRecords.encodeNode(me))
+        // who we hear goes in the same push, so it costs no extra packet
+        neighbours?.invoke()?.let {
+            records += AlfredRecord(mac, OpenManetRecords.TYPE_MESH_NEIGHBORS, OpenManetRecords.VERSION, OpenManetRecords.encodeNeighbors(it))
+        }
+        for (datagram in Alfred.encodePush(random.nextInt(0x10000), records)) {
             if (!ipv6.sendUdp(to.address, Alfred.PORT, Alfred.PORT, datagram)) { count("tx.push.notsent"); return }
         }
         count("tx.push")

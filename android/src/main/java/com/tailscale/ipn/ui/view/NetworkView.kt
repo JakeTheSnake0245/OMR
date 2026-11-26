@@ -54,7 +54,9 @@ import androidx.compose.ui.unit.sp
 import com.openmanet.halow.MeshController
 import com.openmanet.halow.NodePosition
 import com.openmanet.halow.core.mesh.LinkHealth
+import com.openmanet.halow.core.mesh.LinkSource
 import com.openmanet.halow.core.mesh.MeshLayout
+import com.openmanet.halow.core.mesh.MeshLink
 import com.openmanet.halow.core.mesh.MeshNode
 import com.openmanet.halow.core.mesh.MeshTopology
 import com.tailscale.ipn.R
@@ -104,9 +106,9 @@ fun NetworkView(onOpenNode: () -> Unit) {
               if (i == 0) TableHeader()
               TableRow(n, n.radioMac == selected) { selected = if (selected == n.radioMac) null else n.radioMac }
             }
-        else -> item("map") { MapPane(nodes) }
+        else -> item("map") { MapPane(nodes, mesh.links) }
       }
-      if (picked != null && view != 2) item("detail") { NodeDetail(picked, onOpenNode) }
+      if (picked != null && view != 2) item("detail") { NodeDetail(picked, nodes, mesh.links, onOpenNode) }
       item("hint") { if (nodes.isNotEmpty()) SubtleText(stringResource(R.string.net_hint)) }
     }
   }
@@ -128,58 +130,69 @@ private fun GraphPane(mesh: MeshController.State, nodes: List<MeshNode>, selecte
   val ground = MaterialTheme.colorScheme.surfaceContainer
   val selfColor = MaterialTheme.colorScheme.primary
   val onSelf = MaterialTheme.colorScheme.onPrimary
-  val pts = remember(nodes.map { it.hops }) { MeshLayout.graph(nodes.map { it.hops }) }
+  val links = mesh.links
+  // each node keeps its place while the mesh stays as it is: positions depend on the links, with the ids in a fixed order
+  val ids = remember(nodes.map { it.radioMac }) { nodes.map { it.radioMac }.sorted() }
+  val pts = remember(ids, links) { MeshLayout.place(ids, links.map { it.a to it.b }, MeshTopology.SELF) }
   val selfLabel = stringResource(R.string.net_you)
   val viaMesh = stringResource(R.string.net_via)
 
   Box(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp).background(ground, RoundedCornerShape(12.dp))) {
     Canvas(
-        Modifier.fillMaxWidth().aspectRatio(1f).pointerInput(nodes) {
+        Modifier.fillMaxWidth().aspectRatio(1f).pointerInput(nodes, pts) {
           detectTapGestures { tap ->
             val c = Offset(size.width / 2f, size.height / 2f)
-            val half = size.width / 2f
-            val hit =
-                nodes.indices.minByOrNull { i ->
-                  val p = pts[i]
-                  val o = Offset(c.x + (p.x * half * 0.78f).toFloat(), c.y + (p.y * half * 0.78f).toFloat())
-                  (o - tap).getDistance()
-                }
-            if (hit != null) {
-              val p = pts[hit]
-              val o = Offset(c.x + (p.x * half * 0.78f).toFloat(), c.y + (p.y * half * 0.78f).toFloat())
-              if ((o - tap).getDistance() < 56.dp.toPx()) onPick(nodes[hit].radioMac)
-            }
+            val half = size.width / 2f * 0.78f
+            fun spot(n: MeshNode) = pts[n.radioMac]?.let { Offset(c.x + (it.x * half).toFloat(), c.y + (it.y * half).toFloat()) } ?: c
+            val hit = nodes.minByOrNull { (spot(it) - tap).getDistance() }
+            if (hit != null && (spot(hit) - tap).getDistance() < 56.dp.toPx()) onPick(hit.radioMac)
           }
         }
     ) {
       val c = Offset(size.width / 2f, size.height / 2f)
       val half = size.width / 2f * 0.78f
-      fun at(i: Int) = Offset(c.x + (pts[i].x * half).toFloat(), c.y + (pts[i].y * half).toFloat())
+      fun at(id: String): Offset = pts[id]?.let { Offset(c.x + (it.x * half).toFloat(), c.y + (it.y * half).toFloat()) } ?: c
       val small = TextStyle(fontFamily = FontFamily.Monospace, fontSize = 10.sp, color = muted)
       val name = TextStyle(fontSize = 11.sp, color = onSurface)
-      // links first, so the nodes sit on top of them
-      nodes.forEachIndexed { i, n ->
-        val o = at(i)
-        val col = healthColor(n.health)
+      // links first, so the nodes sit on top of them; with a node picked, the links that are not its own fade back
+      links.forEach { l ->
+        val a = at(l.a)
+        val b = at(l.b)
+        val faded = selected != null && !l.touches(selected)
+        val col = healthColor(l.health).copy(alpha = if (faded) 0.3f else 1f)
         drawLine(
-            col, c, o, strokeWidth = 3.dp.toPx(),
-            pathEffect = if (n.hops > 1 || n.health == LinkHealth.LOST) PathEffect.dashPathEffect(floatArrayOf(14f, 10f)) else null,
+            col, a, b,
+            strokeWidth = (if (l.source == LinkSource.MEASURED) 3.5.dp else 2.5.dp).toPx(),
+            pathEffect = if (l.source == LinkSource.INFERRED) PathEffect.dashPathEffect(floatArrayOf(14f, 10f)) else null,
         )
+      }
+      // a link is labelled with its speed: this phone's own, and the links of the node picked
+      links.forEach { l ->
+        val own = l.touches(MeshTopology.SELF) && l.source == LinkSource.MEASURED
         val label =
             when {
-              n.health == LinkHealth.LOST -> MeshTopology.agoText(n.silentMs)
-              n.hops > 1 -> viaMesh
-              else -> n.link?.let { MeshTopology.linkText(it) } ?: ""
+              own -> nodes.firstOrNull { it.radioMac == l.other(MeshTopology.SELF) }?.link?.let { MeshTopology.speedText(it.airKbps) } ?: ""
+              selected == null || !l.touches(selected) -> ""
+              l.source == LinkSource.INFERRED -> viaMesh
+              else -> l.kbps?.let { MeshTopology.speedText(it) } ?: ""
             }
-        if (label.isNotEmpty()) text(measurer, label, Offset((c.x + o.x) / 2f, (c.y + o.y) / 2f), small, centered = true, backing = ground)
+        if (label.isNotEmpty()) {
+          val a = at(l.a)
+          val b = at(l.b)
+          // this phone's own links are labelled nearer the other end, so two labels do not meet beside this node
+          val t = if (l.touches(MeshTopology.SELF)) 0.68f else 0.5f
+          val from = if (l.a == MeshTopology.SELF) a else b
+          val to = if (l.a == MeshTopology.SELF) b else a
+          text(measurer, label, Offset(from.x + (to.x - from.x) * t, from.y + (to.y - from.y) * t), small, centered = true, backing = ground)
+        }
       }
-      nodes.forEachIndexed { i, n ->
-        val o = at(i)
+      nodes.forEach { n ->
+        val o = at(n.radioMac)
         val r = (if (n.radioMac == selected) 17.dp else 13.dp).toPx()
         drawCircle(healthColor(n.health), r, o)
         if (n.radioMac == selected) drawCircle(onSurface, r + 3.dp.toPx(), o, style = Stroke(2.dp.toPx()))
-        // the name goes beside its circle, on the side away from the middle, so it never sits on a link
-        val label = n.name + if (n.isGateway) " ★" else ""
+        // the name goes beside its circle, on the side away from the middle, so it rarely sits on a link
+        val label = n.name + (if (n.isGateway) " ★" else "") + (if (n.health == LinkHealth.LOST) " · " + MeshTopology.agoText(n.silentMs) else "")
         if (o.x >= c.x) text(measurer, label, Offset(o.x + r + 8.dp.toPx(), o.y), name, centered = false, beside = true)
         else text(measurer, label, Offset(o.x - r - 8.dp.toPx(), o.y), name, centered = false, leftOf = true, beside = true)
       }
@@ -256,7 +269,11 @@ private fun TableRow(n: MeshNode, selected: Boolean, onClick: () -> Unit) {
 }
 
 @Composable
-private fun NodeDetail(n: MeshNode, onOpen: () -> Unit) {
+private fun NodeDetail(n: MeshNode, nodes: List<MeshNode>, links: List<MeshLink>, onOpen: () -> Unit) {
+  val you = stringResource(R.string.net_you)
+  fun nameOf(id: String) = if (id == MeshTopology.SELF) you else nodes.firstOrNull { it.radioMac == id }?.name ?: id
+  val hears = links.filter { it.touches(n.radioMac) }.map { nameOf(it.other(n.radioMac)) }.sorted()
+  val through = n.via?.let { v -> nodes.firstOrNull { it.radioMac.equals(v, ignoreCase = true) }?.name }
   Column(
       Modifier.fillMaxWidth().padding(16.dp).background(MaterialTheme.colorScheme.surfaceContainer, RoundedCornerShape(12.dp)).padding(14.dp),
       verticalArrangement = Arrangement.spacedBy(4.dp),
@@ -271,7 +288,15 @@ private fun NodeDetail(n: MeshNode, onOpen: () -> Unit) {
         }
     Text(stringResource(health), color = healthColor(n.health), style = MaterialTheme.typography.bodyMedium)
     DetailLine(R.string.net_d_address, n.address ?: stringResource(R.string.net_d_unknown))
-    DetailLine(R.string.net_d_path, if (n.hops > 1) stringResource(R.string.net_d_through) else stringResource(R.string.net_d_direct))
+    DetailLine(
+        R.string.net_d_path,
+        when {
+          n.hops <= 1 -> stringResource(R.string.net_d_direct)
+          through != null -> stringResource(R.string.net_d_via, through)
+          else -> stringResource(R.string.net_d_through)
+        },
+    )
+    DetailLine(R.string.net_d_hears, if (hears.isEmpty()) stringResource(R.string.net_d_hears_none) else hears.joinToString(", "))
     n.link?.takeIf { n.health != LinkHealth.LOST }?.let { l ->
       DetailLine(R.string.net_d_speed, MeshTopology.linkText(l))
       l.deliveryPercent?.let { DetailLine(R.string.net_d_delivery, "$it%") }
@@ -297,7 +322,7 @@ private fun DetailLine(label: Int, value: String) {
 
 /** The map: nodes at the positions they publish, north up, with a scale bar. No map tiles; a plot of where everyone is. */
 @Composable
-private fun MapPane(nodes: List<MeshNode>) {
+private fun MapPane(nodes: List<MeshNode>, links: List<MeshLink>) {
   val measurer = rememberTextMeasurer()
   val onSurface = MaterialTheme.colorScheme.onSurface
   val muted = MaterialTheme.colorScheme.onSurfaceVariant
@@ -325,12 +350,13 @@ private fun MapPane(nodes: List<MeshNode>) {
         drawLine(grid, Offset(0f, c.y + g * half / 2.5f), Offset(size.width, c.y + g * half / 2.5f), 1f)
       }
       val name = TextStyle(fontSize = 11.sp, color = onSurface)
-      nodes.forEachIndexed { i, n ->
-        val p = plot.nodes[i] ?: return@forEachIndexed
-        val o = at(p)
-        plot.self?.let { s ->
-          drawLine(healthColor(n.health), at(s), o, strokeWidth = 2.dp.toPx(), pathEffect = if (n.hops > 1) PathEffect.dashPathEffect(floatArrayOf(12f, 9f)) else null)
-        }
+      // every link whose two ends both have a position
+      fun spot(id: String): MeshLayout.Pt? =
+          if (id == MeshTopology.SELF) plot.self else nodes.indexOfFirst { it.radioMac == id }.takeIf { it >= 0 }?.let { plot.nodes[it] }
+      links.forEach { l ->
+        val a = spot(l.a) ?: return@forEach
+        val b = spot(l.b) ?: return@forEach
+        drawLine(healthColor(l.health), at(a), at(b), strokeWidth = 2.dp.toPx(), pathEffect = if (l.source == LinkSource.INFERRED) PathEffect.dashPathEffect(floatArrayOf(12f, 9f)) else null)
       }
       nodes.forEachIndexed { i, n ->
         val p = plot.nodes[i] ?: return@forEachIndexed

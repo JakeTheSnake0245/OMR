@@ -22,24 +22,75 @@ object MeshLayout {
     const val FAR_RING = 0.95
 
     /**
-     * The graph: this node in the middle, nodes heard directly on an inner ring and nodes reached through others on an outer
-     * ring, each ring spread evenly starting from the top. The result is in the order of [hops] (1 = direct, anything
-     * else = through another node), so a node keeps its place as long as the list's order is stable.
+     * The graph: this node ([root]) in the middle, the nodes it is linked to on an inner ring and everything further out on an
+     * outer ring. A node further out sits in the direction of the node(s) it is reached through, so the lines between nodes
+     * run outward instead of crossing the picture; nodes that share a direction are spread apart. Nodes with no path to
+     * [root] (not heard for a while) go on the outer ring, at the bottom. The result depends only on the order of [ids]
+     * and on [links], so a node keeps its place while the mesh stays as it is.
      */
-    fun graph(hops: List<Int>): List<Pt> {
-        val near = hops.count { it <= 1 }
-        val far = hops.size - near
-        var ni = 0
-        var fi = 0
-        return hops.map { h ->
-            if (h <= 1) ringPoint(ni++, near, NEAR_RING, 0.0) else ringPoint(fi++, far, FAR_RING, 0.5)
+    fun place(ids: List<String>, links: List<Pair<String, String>>, root: String): Map<String, Pt> {
+        val adj = HashMap<String, MutableList<String>>()
+        for ((a, b) in links) { adj.getOrPut(a) { ArrayList() } += b; adj.getOrPut(b) { ArrayList() } += a }
+        val depth = HashMap<String, Int>()
+        depth[root] = 0
+        val queue = ArrayDeque<String>().apply { add(root) }
+        while (queue.isNotEmpty()) {
+            val n = queue.removeFirst()
+            for (m in adj[n].orEmpty()) if (m !in depth) { depth[m] = depth.getValue(n) + 1; queue.add(m) }
         }
+        val angle = HashMap<String, Double>()
+        val out = HashMap<String, Pt>()
+        out[root] = Pt(0.0, 0.0)
+        val near = ids.filter { depth[it] == 1 }
+        // two on opposite sides would put a link between them straight through this node, so two sit side by side
+        if (near.size == 2) { angle[near[0]] = -PI / 2 - PAIR_SPREAD; angle[near[1]] = -PI / 2 + PAIR_SPREAD }
+        else near.forEachIndexed { i, id -> angle[id] = -PI / 2 + 2 * PI * i / near.size }
+        // every further level points the way its parents point
+        val levels = ids.filter { (depth[it] ?: 0) >= 2 }.groupBy { depth.getValue(it) }.toSortedMap()
+        for ((d, group) in levels) {
+            for (id in group) {
+                val parents = adj[id].orEmpty().filter { depth[it] == d - 1 && it in angle }
+                angle[id] = circularMean(parents.map { angle.getValue(it) })
+            }
+        }
+        val lost = ids.filter { it != root && it !in depth }
+        lost.forEachIndexed { i, id -> angle[id] = PI / 2 + 0.4 * (i - (lost.size - 1) / 2.0) }
+        val outer = ids.filter { (depth[it] ?: 2) >= 2 }
+        spread(outer, angle)
+        for (id in near) out[id] = polar(NEAR_RING, angle.getValue(id))
+        for (id in outer) out[id] = polar(FAR_RING, angle.getValue(id))
+        return out
     }
 
-    private fun ringPoint(i: Int, count: Int, radius: Double, stagger: Double): Pt {
-        val a = -PI / 2 + 2 * PI * (i + stagger) / maxOf(count, 1)
-        return Pt(radius * cos(a), radius * sin(a))
+    private fun polar(r: Double, a: Double) = Pt(r * cos(a), r * sin(a))
+
+    private fun circularMean(angles: List<Double>): Double =
+        if (angles.isEmpty()) PI / 2 else kotlin.math.atan2(angles.sumOf { sin(it) }, angles.sumOf { cos(it) })
+
+    /** Pushes nodes on one ring apart until none is closer than a minimum angle (or the ring is full), keeping their order. */
+    private fun spread(ids: List<String>, angle: HashMap<String, Double>) {
+        if (ids.size < 2) return
+        val minGap = minOf(MIN_GAP, 2 * PI / ids.size)
+        // ties are put in the order given, a hair apart, so the relaxation below keeps a strict order around the ring
+        val order = ids.withIndex().sortedWith(compareBy({ norm(angle.getValue(it.value)) }, { it.index })).map { it.value }
+        val a = DoubleArray(order.size) { norm(angle.getValue(order[it])) + it * 1e-6 }
+        repeat(60) {
+            for (i in a.indices) {
+                val j = (i + 1) % a.size
+                val gap = if (j == 0) a[0] + 2 * PI - a[i] else a[j] - a[i]
+                if (gap < minGap) { val push = (minGap - gap) / 2; a[i] -= push; a[j] += push }
+            }
+        }
+        order.forEachIndexed { i, id -> angle[id] = a[i] }
     }
+
+    private fun norm(x: Double): Double = ((x % (2 * PI)) + 2 * PI) % (2 * PI)
+
+    /** The least angle (radians) between two nodes on the outer ring: enough that two names do not sit on each other. */
+    const val MIN_GAP = 0.5
+
+    /** With two nodes on the inner ring, each is this far (radians) either side of straight up. */
+    const val PAIR_SPREAD = 0.8
 
     /** A plot of positions: where each node lies, and how far the width of the plot is on the ground. */
     class MapPlot(

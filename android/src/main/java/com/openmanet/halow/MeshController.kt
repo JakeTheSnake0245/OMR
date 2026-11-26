@@ -9,6 +9,7 @@ import com.openmanet.halow.core.batman.MeshVifTransport
 import com.openmanet.halow.core.mesh.AutoStart
 import com.openmanet.halow.core.mesh.MeshData
 import com.openmanet.halow.core.mesh.MeshLinkStatus
+import com.openmanet.halow.core.mesh.MeshLink
 import com.openmanet.halow.core.mesh.MeshNode
 import com.openmanet.halow.core.mesh.MeshTopology
 import com.openmanet.halow.core.mesh.MeshVif
@@ -19,7 +20,10 @@ import com.openmanet.halow.core.net.Inet
 import com.openmanet.halow.core.net.Ipv6Host
 import com.openmanet.halow.core.net.LeaseRefresh
 import com.openmanet.halow.core.openmanet.AlfredNode
+import com.openmanet.halow.core.openmanet.BatmanNeighbor
+import com.openmanet.halow.core.openmanet.NeighborReport
 import com.openmanet.halow.core.openmanet.NodeAddressing
+import com.openmanet.halow.core.openmanet.RadioNeighbor
 import com.openmanet.halow.core.openmanet.NodeRecord
 import com.openmanet.halow.core.net.TakGateway
 import com.openmanet.halow.core.profile.Addressing
@@ -83,6 +87,8 @@ object MeshController {
       val kind: MeshLinkStatus.Kind = MeshLinkStatus.Kind.OFF,
       /** Every other node the mesh knows, with its name, address, link health and hops (for the Network screens). */
       val topology: List<MeshNode> = emptyList(),
+      /** The links between this node and the others and among the others (the Network graph); see MeshTopology.links. */
+      val links: List<MeshLink> = emptyList(),
       /** The power the radio transmits at now, in dBm (null until the mesh has set it). */
       val txDbm: Int? = null,
       /** The channel in words, e.g. "US ch46 · 925.0 MHz · 2 MHz". */
@@ -263,6 +269,7 @@ object MeshController {
       if (f.size >= Inet.ETH_HLEN && Inet.u16(f, 12) == Ipv6Host.ETH_IPV6) r.ipv6.onFrame(f) else host.onEthernet(f)
     }
     r.alfred.identity = { nodeRecord(r) }
+    r.alfred.neighbours = { neighbourReport(r) }
     r.alfred.start()
     // an address of our own (no DHCP answer) keeps clear of what the other nodes have announced
     host.neighbours = { r.alfred.peerNodes() }
@@ -605,6 +612,22 @@ object MeshController {
     )
   }
 
+  /**
+   * Who this phone hears directly, in the form the other nodes publish it, so they (and the Network tab on other phones) can
+   * draw this phone's links. The speed is the rate this phone's radio uses to each; null when it hears nobody.
+   */
+  private fun neighbourReport(r: Run): NeighborReport? {
+    val heard = r.node.snapshot().filter { it.direct && it.silentMs <= MeshTopology.LOST_AFTER_MS }
+    if (heard.isEmpty()) return null
+    val iface = "wlh0"
+    return NeighborReport(
+        mac = NodeAddressing.macText(r.host.mac),
+        hostname = nodeName(r.host.mac),
+        radio = heard.map { RadioNeighbor(it.mac, iface, it.silentMs, (r.vif.linkOf(it.mac)?.airKbps ?: 0).toLong()) },
+        batman = heard.map { BatmanNeighbor(it.mac, iface, (r.vif.linkOf(it.mac)?.airKbps ?: 0).toLong()) },
+    )
+  }
+
   /** Publish this phone's node record to the mesh (or stop), and remember the choice. */
   fun setPublishing(on: Boolean) {
     NodeSettings.publish = on
@@ -718,6 +741,7 @@ object MeshController {
               ownAddress = r.host.selfAssigned,
               aloneMs = if (r.aloneSinceMs == 0L) 0L else now - r.aloneSinceMs,
           )
+      val topology = MeshTopology.build(r.node.snapshot(), r.alfred.peers(), r.vif::linkOf)
       _state.value =
           State(
               if (up) Phase.RUNNING else Phase.STARTING,
@@ -738,7 +762,8 @@ object MeshController {
               selfAssigned = r.host.selfAssigned,
               nodes = nodes,
               kind = kind,
-              topology = MeshTopology.build(r.node.snapshot(), r.alfred.peers(), r.vif::linkOf),
+              topology = topology,
+              links = MeshTopology.links(NodeAddressing.macText(r.vif.macAddress), topology, r.alfred.reports()),
               txDbm = r.appliedTxDbm?.let { Math.floor(it).toInt() },
               channelText = r.channelText,
               selfName = nodeName(r.host.mac),

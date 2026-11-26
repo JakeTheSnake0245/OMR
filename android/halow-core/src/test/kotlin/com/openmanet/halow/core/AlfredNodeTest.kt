@@ -8,7 +8,10 @@ import com.openmanet.halow.core.openmanet.Alfred
 import com.openmanet.halow.core.openmanet.AlfredNode
 import com.openmanet.halow.core.openmanet.AlfredPacket
 import com.openmanet.halow.core.openmanet.AlfredRecord
+import com.openmanet.halow.core.openmanet.BatmanNeighbor
 import com.openmanet.halow.core.openmanet.GatewayRecord
+import com.openmanet.halow.core.openmanet.NeighborReport
+import com.openmanet.halow.core.openmanet.RadioNeighbor
 import com.openmanet.halow.core.openmanet.GeoPosition
 import com.openmanet.halow.core.openmanet.NodeAddressing
 import com.openmanet.halow.core.openmanet.NodeRecord
@@ -85,18 +88,18 @@ class AlfredNodeTest {
     }
 
     @Test
-    fun `when only listening, a primary's announcement leads to requests for nodes and gateway, and no push`() {
+    fun `when only listening, a primary's announcement leads to requests for nodes, gateway and neighbours, and no push`() {
         val r = Rig(us)
         announce(r, baseMac)
         assertEquals(1, r.node.primaryCount())
         r.node.tick()
         val packets = r.sent.map { sentPacket(it) }
-        assertEquals(2, packets.size)
+        assertEquals(3, packets.size)
         packets.forEach { (to, p) ->
             assertContentEquals(baseMac, to, "unicast to the primary's MAC")
             assertIs<AlfredPacket.Request>(p)
         }
-        assertEquals(setOf(102, 100), packets.map { (it.second as AlfredPacket.Request).type }.toSet())
+        assertEquals(setOf(102, 100, 103), packets.map { (it.second as AlfredPacket.Request).type }.toSet())
         assertTrue(packets.none { it.second is AlfredPacket.Push }, "not publishing yet")
     }
 
@@ -175,7 +178,60 @@ class AlfredNodeTest {
         r.now += 29_000; announce(r, baseMac); r.node.tick()
         assertTrue(r.sent.isEmpty())
         r.now += 2_000; announce(r, baseMac); r.node.tick()
-        assertEquals(2, r.sent.size, "asked again after thirty")
+        assertEquals(3, r.sent.size, "asked again after thirty")
+    }
+
+    private fun neighborRecord(from: ByteArray, vararg heard: Pair<String, Long>) =
+        AlfredRecord(
+            from, 103, 1,
+            OpenManetRecords.encodeNeighbors(
+                NeighborReport("x", "n", heard.map { RadioNeighbor(it.first, "wlh0", 100, it.second) }, heard.map { BatmanNeighbor(it.first, "wlh0", it.second) })
+            ),
+        )
+
+    @Test
+    fun `what the other nodes say they hear is kept by the address they publish under, and ours is left out`() {
+        val r = Rig(us)
+        announce(r, baseMac)
+        r.node.tick()
+        val req = r.sent.map { sentPacket(it).second }.filterIsInstance<AlfredPacket.Request>().first { it.type == 103 }
+        answer(
+            r, baseMac, req.txId,
+            neighborRecord(baseMac, "0c:bf:74:00:2b:e6" to 7100L, "0c:bf:74:00:28:e4" to 4900L),
+            neighborRecord(us, "0c:bf:74:00:2b:e6" to 1L),
+        )
+        val reports = r.node.reports()
+        assertEquals(setOf(NodeAddressing.macText(baseMac)), reports.keys, "our own report is not in it")
+        assertEquals(listOf(7100L, 4900L), reports.getValue(NodeAddressing.macText(baseMac)).batman.map { it.throughputKbps })
+    }
+
+    @Test
+    fun `a neighbour report nobody mentions for ten minutes is dropped`() {
+        val r = Rig(us)
+        announce(r, baseMac)
+        r.node.tick()
+        val req = r.sent.map { sentPacket(it).second }.filterIsInstance<AlfredPacket.Request>().first { it.type == 103 }
+        answer(r, baseMac, req.txId, neighborRecord(baseMac, "0c:bf:74:00:2b:e6" to 7100L))
+        assertEquals(1, r.node.reports().size)
+        r.now += 601_000
+        announce(r, baseMac)
+        r.node.tick()
+        assertEquals(0, r.node.reports().size)
+    }
+
+    @Test
+    fun `who we hear goes in the same push as our record, so it is no extra packet`() {
+        val r = Rig(us)
+        r.node.publishing = true
+        r.node.identity = { NodeRecord(NodeAddressing.macText(us), "openroute-s22", "10.41.0.135") }
+        r.node.neighbours = { NeighborReport(NodeAddressing.macText(us), "openroute-s22", listOf(RadioNeighbor("0c:bf:74:00:2b:e6", "wlh0", 300, 6500))) }
+        announce(r, baseMac)
+        r.node.tick()
+        val pushes = r.sent.map { sentPacket(it).second }.filterIsInstance<AlfredPacket.Push>()
+        assertEquals(1, pushes.size, "one push packet")
+        assertEquals(listOf(102, 103), pushes.single().records.map { it.type })
+        val rep = assertNotNull(OpenManetRecords.decodeNeighbors(pushes.single().records[1].payload))
+        assertEquals("0c:bf:74:00:2b:e6", rep.radio.single().mac)
     }
 
     @Test

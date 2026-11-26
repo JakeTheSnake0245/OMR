@@ -23,6 +23,20 @@ data class NodeRecord(
     fun toPeer() = PeerNode(mac, hostname, ipaddr, dhcpStart.toIntOrNull(), dhcpLimit.toIntOrNull())
 }
 
+/** A radio neighbour a node hears: its radio address, how long ago it was last heard and the rate to it. */
+data class RadioNeighbor(val mac: String, val iface: String, val inactiveMs: Long, val rateKbps: Long)
+
+/** A neighbour of the mesh software, with the throughput it estimates to it in kbit/s. */
+data class BatmanNeighbor(val mac: String, val iface: String, val throughputKbps: Long)
+
+/** What a node says it hears (type 103): the links around it, so others can draw the mesh between nodes. */
+data class NeighborReport(
+    val mac: String,
+    val hostname: String,
+    val radio: List<RadioNeighbor> = emptyList(),
+    val batman: List<BatmanNeighbor> = emptyList(),
+)
+
 /** The gateway's record (type 100, `openmanet.network.v1.Gateway`); only a node in gateway mode publishes one. */
 data class GatewayRecord(val mac: String, val hostname: String, val ipaddr: String)
 
@@ -116,6 +130,75 @@ object OpenManetRecords {
         null
     }
 
+    // --- Mesh neighbours ----------------------------------------------------------------------------------
+
+    /**
+     * Who a node hears (type 103, `openmanet.network.v1.MeshNeighbors`), read from what a real node publishes: its own
+     * address and name, a list of the radio neighbours it hears (address, interface, milliseconds since it last heard
+     * them, rate) and a list of the mesh software's neighbours with their throughput in kbit/s. Fields this does not
+     * use (counters, the node's other addresses) are skipped.
+     */
+    fun encodeNeighbors(n: NeighborReport): ByteArray {
+        val w = Writer()
+        w.string(1, n.mac)
+        w.string(2, n.hostname)
+        for (r in n.radio) {
+            val m = Writer()
+            m.string(1, r.mac); m.string(2, r.iface); m.varint(4, r.inactiveMs); m.varint(5, r.rateKbps)
+            w.message(4, m.bytes())
+        }
+        for (b in n.batman) {
+            val m = Writer()
+            m.string(1, b.mac); m.string(4, b.iface); m.varint(5, b.throughputKbps)
+            w.message(6, m.bytes())
+        }
+        return w.bytes()
+    }
+
+    fun decodeNeighbors(b: ByteArray): NeighborReport? = try {
+        var mac = ""; var host = ""
+        val radio = ArrayList<RadioNeighbor>(); val batman = ArrayList<BatmanNeighbor>()
+        Reader(b).each { field, wire, r ->
+            when {
+                field == 1 && wire == LEN -> mac = r.string()
+                field == 2 && wire == LEN -> host = r.string()
+                field == 4 && wire == LEN -> radio += decodeRadioNeighbor(r.bytes())
+                field == 6 && wire == LEN -> batman += decodeBatmanNeighbor(r.bytes())
+                else -> r.skip(wire)
+            }
+        }
+        NeighborReport(mac, host, radio, batman)
+    } catch (_: MalformedRecord) {
+        null
+    }
+
+    private fun decodeRadioNeighbor(b: ByteArray): RadioNeighbor {
+        var mac = ""; var iface = ""; var inactive = 0L; var rate = 0L
+        Reader(b).each { field, wire, r ->
+            when {
+                field == 1 && wire == LEN -> mac = r.string()
+                field == 2 && wire == LEN -> iface = r.string()
+                field == 4 && wire == VARINT -> inactive = r.varintValue()
+                field == 5 && wire == VARINT -> rate = r.varintValue()
+                else -> r.skip(wire)
+            }
+        }
+        return RadioNeighbor(mac, iface, inactive, rate)
+    }
+
+    private fun decodeBatmanNeighbor(b: ByteArray): BatmanNeighbor {
+        var mac = ""; var iface = ""; var tp = 0L
+        Reader(b).each { field, wire, r ->
+            when {
+                field == 1 && wire == LEN -> mac = r.string()
+                field == 4 && wire == LEN -> iface = r.string()
+                field == 5 && wire == VARINT -> tp = r.varintValue()
+                else -> r.skip(wire)
+            }
+        }
+        return BatmanNeighbor(mac, iface, tp)
+    }
+
     // --- protobuf wire format -----------------------------------------------------------------------------
 
     private const val VARINT = 0
@@ -142,6 +225,12 @@ object OpenManetRecords {
             if (s.isEmpty()) return
             val b = s.toByteArray(Charsets.UTF_8)
             tag(field, LEN); varint(b.size.toLong()); out.write(b)
+        }
+
+        /** A number field; zero is left out like any default. */
+        fun varint(field: Int, v: Long) {
+            if (v == 0L) return
+            tag(field, VARINT); varint(v)
         }
 
         fun message(field: Int, body: ByteArray) {
@@ -188,6 +277,8 @@ object OpenManetRecords {
                 if (shift > 63) throw MalformedRecord()
             }
         }
+
+        fun varintValue(): Long = varint()
 
         fun bytes(): ByteArray {
             val n = varint()

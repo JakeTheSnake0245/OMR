@@ -2,7 +2,10 @@
 package com.openmanet.halow.core
 
 import com.openmanet.halow.core.TestProfiles.hex
+import com.openmanet.halow.core.openmanet.BatmanNeighbor
 import com.openmanet.halow.core.openmanet.GatewayRecord
+import com.openmanet.halow.core.openmanet.NeighborReport
+import com.openmanet.halow.core.openmanet.RadioNeighbor
 import com.openmanet.halow.core.openmanet.GeoPosition
 import com.openmanet.halow.core.openmanet.NodeRecord
 import com.openmanet.halow.core.openmanet.OpenManetRecords
@@ -13,6 +16,42 @@ import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 
 class OpenManetRecordsTest {
+    /** A neighbours record as the base station published it (type 103), with two neighbours heard on wlh0. */
+    private val baseNeighbors =
+        "0a1165613a65393a30663a37343a31633a6238120442617365180f221f0a1130633a62663a37343a30303a32623a65361204776c683020ea0328bc37" +
+            "221f0a1130633a62663a37343a30303a32383a65341204776c683020805f28a4262a0b08fbf3a2d80610d4f0b452" +
+            "321c0a1130633a62663a37343a30303a32623a65362204776c683028bc37" +
+            "321c0a1130633a62663a37343a30303a32383a65342204776c683028c8333a1165343a33383a31393a32633a66353a63643a1165613a65393a30663a37343a31633a62383a1165633a62353a30613a66663a38633a32323a1166323a31303a66393a32383a38343a3031"
+
+    @Test
+    fun `a neighbours record from a real node is read, with its counters and address list skipped`() {
+        val n = assertNotNull(OpenManetRecords.decodeNeighbors(hex(baseNeighbors)))
+        assertEquals("Base", n.hostname)
+        assertEquals(listOf("0c:bf:74:00:2b:e6", "0c:bf:74:00:28:e4"), n.radio.map { it.mac })
+        assertEquals(listOf(490L, 12160L), n.radio.map { it.inactiveMs })
+        assertEquals(listOf(7100L, 4900L), n.radio.map { it.rateKbps })
+        assertEquals("wlh0", n.radio[0].iface)
+        assertEquals(listOf(7100L, 6600L), n.batman.map { it.throughputKbps })
+        assertEquals(listOf("0c:bf:74:00:2b:e6", "0c:bf:74:00:28:e4"), n.batman.map { it.mac })
+    }
+
+    @Test
+    fun `a neighbours record we write reads back the same`() {
+        val n =
+            NeighborReport(
+                "0e:bf:74:00:2b:bc", "openroute-2bbc",
+                listOf(RadioNeighbor("0c:bf:74:00:28:e4", "wlh0", 320, 6500)),
+                listOf(BatmanNeighbor("0c:bf:74:00:28:e4", "wlh0", 6500)),
+            )
+        assertEquals(n, OpenManetRecords.decodeNeighbors(OpenManetRecords.encodeNeighbors(n)))
+        assertEquals(NeighborReport("a", "b"), OpenManetRecords.decodeNeighbors(OpenManetRecords.encodeNeighbors(NeighborReport("a", "b"))), "no neighbours is a valid record")
+    }
+
+    @Test
+    fun `a damaged neighbours record is refused, not half read`() {
+        assertNull(OpenManetRecords.decodeNeighbors(hex(baseNeighbors).copyOf(40)))
+    }
+
     @Test
     fun `a node record is protobuf with the fields in node_proto order and defaults left out`() {
         val n = NodeRecord(mac = "aa:bb:cc:dd:ee:ff", hostname = "x", ipaddr = "10.41.1.1")

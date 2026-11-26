@@ -500,6 +500,8 @@ class BatmanNode(
         /** The client (bat0) addresses it has announced: its own address on the mesh is behind one of these. */
         val clients: List<String>,
         val isGateway: Boolean,
+        /** The neighbour the best path goes through (the radio address of the next hop), when there is one. */
+        val via: String? = null,
     )
 
     /** Every other node we know of, for the Network screens. Read-only and safe to call from any thread. */
@@ -519,6 +521,7 @@ class BatmanNode(
                 silentMs = (now - o.lastSeen).coerceAtLeast(0),
                 clients = o.clients.clientMacs(),
                 isGateway = mac == gw,
+                via = best?.let(Bat::macString),
             )
         }
     }
