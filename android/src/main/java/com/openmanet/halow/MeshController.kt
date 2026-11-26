@@ -22,7 +22,6 @@ import com.openmanet.halow.core.openmanet.NodeRecord
 import com.openmanet.halow.core.net.TakGateway
 import com.openmanet.halow.core.profile.Addressing
 import com.openmanet.halow.core.profile.MeshProfile
-import com.openmanet.halow.core.profile.PowerGuard
 import com.openmanet.halow.core.profile.WpaConfig
 import com.openmanet.halow.core.usb.MorseUsbException
 import com.tailscale.ipn.App
@@ -215,9 +214,8 @@ object MeshController {
       return it
     }
     val chosen = HaLowProfiles.active()!!
-    // The power this phone's dongle was found able to carry (see PowerGuard): the profile's setting, cut to it.
-    val power = PowerGuard.setting(chosen.txPowerDbm, TxPowerStore.cap(chosen.opBwMhz))
-    val profile = if (power == chosen.txPowerDbm) chosen else chosen.copy(txPowerDbm = power)
+    // The profile's power setting is the power: nothing lowers it behind the person's back.
+    val profile = chosen
     val resolved = profile.resolve()
     val password = HaLowProfiles.password(profile.id)!!
     val hw = HaLow.runningHardware()!!
@@ -362,28 +360,6 @@ object MeshController {
         HaLowLog.line("mesh: restart refused — $it")
       }
     }
-  }
-
-  /**
-   * The radio hung while the mesh was running: record it, and if it is the second hang at this power inside six hours,
-   * lower the power it is allowed by one step (see PowerGuard), kept for this phone and channel width, and start from
-   * there. Returns what was done, for the log, or null if nothing was. Called before the mesh is stopped; a radio that
-   * was not transmitting (no mesh running) says nothing about power.
-   */
-  fun stepPowerDownAfterHang(): String? {
-    val r = synchronized(this) { run } ?: return null
-    val applied = r.appliedTxDbm ?: return null
-    val bw = r.profile.opBwMhz
-    val now = System.currentTimeMillis()
-    val v = PowerGuard.verdict(Math.floor(applied).toInt(), TxPowerStore.cap(bw), now, TxPowerStore.hangs(bw))
-    val lowered = v.cap
-    if (v.steppedDown && lowered != null) {
-      TxPowerStore.setCap(bw, lowered)
-      TxPowerStore.clearHangs(bw) // what happens at the new level starts a new record
-      return "it hung again at $applied dBm within 6 hours: holding it to $lowered dBm from now on"
-    }
-    TxPowerStore.recordHang(bw, now)
-    return "it hung at $applied dBm; if it hangs again within 6 hours the power is lowered one step"
   }
 
   /**

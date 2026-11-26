@@ -702,9 +702,6 @@ object HaLow {
         HaLowLog.line("radio: $why")
         // Decide "unplugged or not" before the reset: a reset can take the device off the bus for a moment.
         val stillListed = findDongle() != null
-        // A radio that hangs while still plugged in is one the phone's supply cannot carry at this power: start the
-        // next run one step lower (PowerGuard), so a phone settles on what it can sustain without anyone looking.
-        if (stillListed) MeshController.stepPowerDownAfterHang()?.let { HaLowLog.line("radio: $it") }
         if (stillListed && s != null) resetUsb(s)
         closeSession()
         MeshController.onRadioLost()
