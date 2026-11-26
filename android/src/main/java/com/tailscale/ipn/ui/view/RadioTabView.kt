@@ -109,9 +109,15 @@ fun RadioTabView(onEdit: () -> Unit, onAdd: () -> Unit = onEdit) {
           SettingLine(R.string.radio_f_name, p.meshId)
           SettingLine(R.string.radio_f_password, "••••••••")
           SettingLine(R.string.radio_f_country, p.country.uppercase())
+          val setting = p.txPowerDbm
+          val actual = mesh.txDbm
           SettingLine(
               R.string.radio_f_power,
-              p.txPowerDbm?.let { "$it dBm" } ?: stringResource(R.string.radio_power_max),
+              when {
+                setting == null -> stringResource(R.string.radio_power_max) + (actual?.let { " · $it dBm" } ?: "")
+                actual != null && setting > actual -> stringResource(R.string.radio_power_capped, setting, actual)
+                else -> "$setting dBm"
+              },
           )
           SettingLine(R.string.radio_f_channel, "ch ${p.channel} · ${p.opBwMhz} MHz")
         }

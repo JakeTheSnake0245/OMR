@@ -31,13 +31,26 @@ object SurveyAnalysis {
         object Nothing : Finding
     }
 
-    /** Every mesh network heard, strongest first; a network heard on several channels is listed on each. */
-    fun networks(scans: List<ChannelScan>): List<Network> =
-        scans.flatMap { s ->
-            s.heard.filter { !it.meshId.isNullOrEmpty() }.groupBy { it.meshId!! }.map { (id, h) ->
-                Network(id, s.channel, s.freqMhz, h.map { it.source }.toSet().size, h.maxOf { it.rssi })
-            }
+    private class Obs(val channel: Int, val freqMhz: Double, val heard: Heard)
+
+    /**
+     * Every mesh network heard, strongest first. A node is counted on one channel only: the one it was strongest on (then the
+     * one with more frames). A near node is also heard, weaker, on the channels next to its own, and must not show up as a
+     * network there.
+     */
+    fun networks(scans: List<ChannelScan>): List<Network> {
+        val best = HashMap<String, Obs>()
+        for (s in scans) for (h in s.heard) {
+            val id = h.meshId
+            if (id.isNullOrEmpty()) continue
+            val key = id + "|" + h.source
+            val cur = best[key]
+            if (cur == null || h.rssi > cur.heard.rssi || (h.rssi == cur.heard.rssi && h.frames > cur.heard.frames)) best[key] = Obs(s.channel, s.freqMhz, h)
+        }
+        return best.values.groupBy { it.heard.meshId!! to it.channel }.map { (k, obs) ->
+            Network(k.first, k.second, obs.first().freqMhz, obs.size, obs.maxOf { it.heard.rssi })
         }.sortedByDescending { it.strongestRssi }
+    }
 
     /**
      * @param meshId the network name the profile joins

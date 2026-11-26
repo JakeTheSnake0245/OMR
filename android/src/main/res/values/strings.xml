@@ -640,6 +640,7 @@
     <string name="radio_f_power">Radio power</string>
     <string name="radio_f_channel">Channel</string>
     <string name="radio_power_max">Maximum</string>
+    <string name="radio_power_capped">%1$d dBm (radio does %2$d)</string>
     <string name="radio_edit">Edit network</string>
     <string name="radio_add">Add a network</string>
     <string name="radio_scope_note">Changes this phone only. Other nodes are not touched.</string>
