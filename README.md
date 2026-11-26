@@ -17,6 +17,27 @@ run together. OpenRoute is one VPN that carries both:
 It installs as its own app (`com.openmanet.openroute`) next to the stock
 Tailscale app, and replaces MeshRoute.
 
+## LongWave: the phone as a mesh node
+
+With a Morse Micro MM8108 USB HaLow dongle (LongWave) plugged into the phone,
+the phone is a full node of an OpenMANET mesh: the radio driver, 802.11s mesh
+(SAE), batman-adv and the OpenMANET data sharing (alfred) all run in the app,
+and the dongle is only the radio. It shows up in the other nodes' lists like
+an HD01 does, picks its own address the way a node does, and works on
+Android 9 and newer. The app says in plain words what the mesh is doing:
+starting up, looking for other nodes, can't find any mesh peers, or connected
+to N nodes.
+
+<p>
+<img src="docs/screenshots/dashboard.png" width="19%" alt="Dashboard: local mesh working, radio ready, mesh connected to 2 nodes, tailnet secure">
+<img src="docs/screenshots/mesh-link.png" width="19%" alt="Mesh page: link connected to 2 nodes, LongWave selected">
+<img src="docs/screenshots/radio-dongle.png" width="19%" alt="HaLow radio page: dongle, firmware running">
+<img src="docs/screenshots/radio-settings.png" width="19%" alt="Radio settings: connected to 2 nodes, mesh profile on channel 46 at 2 MHz">
+<img src="docs/screenshots/power-editor.png" width="19%" alt="Profile editor: bandwidth, channel and the radio power drop-down">
+</p>
+
+The radio power drop-down is the only thing that sets the transmit power.
+
 ## Download
 
 Get the signed APK from [Releases](../../releases/latest) and sideload it
