@@ -3,11 +3,12 @@
 OpenRoute turns an Android phone into a node of an OpenMANET mesh radio network. With a LongWave USB HaLow dongle the phone runs the whole mesh stack itself; with a Heltec HT-HD01 or a Raspberry Pi node it joins that node's mesh over Ethernet or Wi-Fi. In both cases one VPN carries the mesh traffic and the phone's private-network (tailnet) traffic, and everything else stays on cellular or Wi-Fi.
 
 <p>
-<img src="docs/screenshots/dashboard.png" width="19%" alt="Dashboard: local mesh working, radio ready, mesh connected to 2 nodes, tailnet secure">
-<img src="docs/screenshots/mesh-link.png" width="19%" alt="Mesh page: link connected to 2 nodes, LongWave selected">
-<img src="docs/screenshots/radio-dongle.png" width="19%" alt="HaLow radio page: dongle, firmware running">
-<img src="docs/screenshots/radio-settings.png" width="19%" alt="Radio settings: connected to 2 nodes, mesh profile on channel 46 at 2 MHz">
-<img src="docs/screenshots/power-editor.png" width="19%" alt="Profile editor: bandwidth, channel and the radio power drop-down">
+<img src="docs/screenshots/status.png" width="16%" alt="Status tab: local mesh working, radio ready, mesh connected to 2 nodes">
+<img src="docs/screenshots/network-graph.png" width="16%" alt="Network tab, graph: this node, the gateway and another node, with link rates">
+<img src="docs/screenshots/network-table.png" width="16%" alt="Network tab, table: node, hops, link and last heard">
+<img src="docs/screenshots/radio.png" width="16%" alt="Radio tab: this node, saved networks and the active network's settings">
+<img src="docs/screenshots/survey.png" width="16%" alt="Survey: the radio found the network on channel 46">
+<img src="docs/screenshots/setup.png" width="16%" alt="Guided setup, step 2: pick your network">
 </p>
 
 ## What it does
@@ -15,7 +16,9 @@ OpenRoute turns an Android phone into a node of an OpenMANET mesh radio network.
 - **The phone as a mesh node (LongWave dongle).** The USB driver, 802.11s mesh with SAE, batman-adv and the OpenMANET data sharing all run in the app; the dongle is only the radio. The phone appears in the other nodes' lists, takes an address the way a node does, and keeps working with no internet and no sign-in.
 - **Joining a radio node (HD01, Raspberry Pi).** Over USB-C Ethernet, a Wi-Fi network, or the node's own hotspot, the phone reaches the mesh through that node.
 - **One VPN for mesh and tailnet.** Mesh subnets go out the radio link, tailnet addresses go through the encrypted tunnel, and everything else is untouched.
-- **Plain-words status.** The app says whether the mesh is starting up, looking for other nodes, can't find any peers, or connected to N nodes.
+- **Plain-words status.** A strip on every screen says whether the mesh is starting up, looking for other nodes, can't find any peers, or connected to N nodes, with the transmit power and the phone's battery.
+- **Four tabs.** Status, Network (who is on the mesh and how good each link is), Radio (this node and the saved networks) and Tools.
+- **Guided setup, QR sharing and a survey.** Join a network in four steps, hand it to another phone with a QR code, and when no peers are found, listen on every channel to see why.
 - **Hands-off.** The radio starts the mesh by itself, restarts itself if it stops answering, and rejoins after the dongle is unplugged and replugged.
 
 ## Requirements
@@ -36,9 +39,20 @@ a6b6ef03e61ff7d06a11386dc685e793a1c5aba6a2f9f926dd5bfe63441c990a
 
 ## Set up the dongle
 
-1. **Plug in.** Connect the phone to its power or dock first, then the dongle. Plugging a charger in after the dongle is already running can make the dongle drop off the USB bus. When Android asks, allow USB access and tick "use by default".
-2. **Create the network profile.** Dashboard → **HALOW RADIO** → **Radio settings** → **New profile**. Enter the mesh's name and password, the country, the bandwidth and the channel, exactly as the other nodes use them, then **Save**. The first profile saved becomes the active one.
-3. **Done.** The radio starts and the mesh joins by itself (**Mesh** → *Start the mesh automatically* is on by default). Watch the status on the dashboard or under Radio settings.
+The first time, the Status tab offers **Set up your radio network**, which opens the guided setup. It has four steps:
+
+1. **Plug in the dongle.** Connect the phone to its power or dock first, then the dongle. Plugging a charger in after the dongle is already running can make the dongle drop off the USB bus. When Android asks, allow USB access and tick "use by default".
+2. **Pick your network.** The *OpenMANET (US)* preset fills in country US, channel 46 (925 MHz) and 2 MHz; enter the network name and password (8 to 63 characters) the other nodes use. *Custom* opens the full editor for any other country, channel or bandwidth.
+3. **Checking.** The live status shows the mesh coming up. If it says it can't find peers, see *Survey* below.
+4. **Share and finish.** Show a QR code for another phone, or finish.
+
+To do it by hand instead: **Radio** tab → **Add a network**, or **Edit network** for the full editor.
+
+**Joining from a QR code.** On the phone that is already on the network, open **Radio** → **Share this network**. On the other phone, point the camera app at the code: it opens OpenRoute, which shows the network name, country and channel and asks before saving anything. The code contains the password, so it is shown only when you ask, and anyone who scans it can join.
+
+**Switching networks.** On the Radio tab, tap another saved network; the mesh restarts on it.
+
+**Survey.** **Tools** → **Survey**: the radio listens on every channel for the country and bandwidth in turn (about 40 seconds; the mesh pauses and starts again by itself; nothing is transmitted) and says what it found: your network is here (if the mesh still doesn't connect, the password or security setting doesn't match), it is on another channel (one tap switches the network to it), only other networks are heard, or nothing is heard.
 
 **Radio power.** The *Radio power* drop-down in the profile editor is the only thing that sets the transmit power. *Maximum* is the radio's own limit for the country and channel. If the dongle keeps dropping off USB, choose a lower level: a phone behind bus-powered hubs may not be able to supply the dongle's transmit current.
 
@@ -79,9 +93,14 @@ On the dashboard tap **Use your own server**, enter the control server's URL onc
 
 Recommended: Android Settings → VPN → OpenRoute → **Always-on VPN**, and battery usage **Unrestricted**, so everything comes back after a phone restart.
 
-## The main screen
+## The tabs
 
-A status board with one tile per link: **Halow radio**, **Mesh** (the status above), **Tailnet** (secure / devices online) and **Internet** (which network apps are using, and whether rescue is carrying them). Tap a tile for details. Other devices on the tailnet are listed by name and online state only, and a device's addresses are masked until you tap **Show**.
+With the LongWave dongle as the mesh link, every main screen has a strip on top (mesh status, transmit power, battery) and four tabs below:
+
+- **Status.** A status board with one tile per link: **Halow radio**, **Mesh** (the status above), **Tailnet** (secure / devices online) and **Internet** (which network apps are using, and whether rescue is carrying them). Tap a tile for details. Other devices on the tailnet are listed by name and online state only, and a device's addresses are masked until you tap **Show**.
+- **Network.** Every node the mesh knows, as a **graph** (this node in the middle, nodes heard directly on the inner ring, nodes reached through others on the outer ring, dashed), a **table** (node, hops, link, last heard) or a **map** (nodes that publish their position, north up, with a scale bar). Link colour is green, amber or red from what the radio measures: the rate in use and how often frames get through. Tap a node for its address, air rate, delivery and last-heard time. The air rate is the radio's speed, not file-transfer speed.
+- **Radio.** This node (name, address, channel, how long the radio has been up), the saved networks as chips, the active network's settings at a glance, and the buttons to edit, add, share, join or leave.
+- **Tools.** The survey, mesh settings, the dongle page, the node web GUI and app settings.
 
 ## How it works
 
@@ -131,6 +150,9 @@ The radio's firmware and calibration files come from the chip vendor and are not
 ## Field test checklist
 
 - [ ] Dongle plugged in: the dashboard goes from *Looking for other nodes* to *Connected to N nodes* within about 30 seconds, with no taps.
+- [ ] Network tab: every node you know of is in the graph and the table, with the right name and a green link to the nearest.
+- [ ] Radio → Share this network on one phone, camera on another: the join dialog names the right network; Cancel changes nothing, Join switches the mesh to it.
+- [ ] Tools → Survey: it finds your network on its channel and the mesh comes back by itself afterwards.
 - [ ] Unplug and replug the dongle: the mesh returns by itself.
 - [ ] Switch off the only other node: after 20 seconds the status says *Can't find any mesh peers*; switch it on and it connects again.
 - [ ] Two phones with no gateway in reach: both take their own addresses and ping each other.
