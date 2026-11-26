@@ -69,6 +69,10 @@ Mesh → **Mesh link** → choose one:
 
 In these modes the subnet of the link (for example `10.41.0.0/16`) is routed to the radio, and the node's own web interface is reachable from **Node web GUI**.
 
+## Base-station relay (optional)
+
+`cmd/meshtak` is a small relay for the base station (or a Raspberry Pi or laptop on the mesh). Devices connect to one mesh address over plain TCP and share positions, markers and chat through it, so a phone that joins later sees what is already on the map and messages reach people who have no direct radio path to each other. It is one static binary of about 3 MB with no dependencies, and it needs no internet. How to build it, install it on the base station (`cmd/meshtak/openwrt/install-on-base.sh`) and point devices at it is in [cmd/meshtak/README.md](cmd/meshtak/README.md).
+
 ## Sign in to a tailnet (optional)
 
 On the dashboard tap **Use your own server**, enter the control server's URL once, and sign in in the browser. The mesh works without this; the tailnet only adds reach. **Mesh** → *Work without the tailnet* keeps the mesh VPN up when the tailnet is offline or signed out.
@@ -107,6 +111,7 @@ export JAVA_HOME=/opt/homebrew/opt/openjdk@17/libexec/openjdk.jdk/Contents/Home
 make openroute-apk          # signed release APK → OpenRoute-<version>.apk
 make apk                    # debug APK
 ./tool/go test ./libtailscale/meshroute   # mesh routing tests (run on any OS)
+./tool/go test ./cmd/meshtak              # base-station relay tests
 cd android && ./gradlew :halow-core:test  # radio driver and mesh tests
 ```
 
