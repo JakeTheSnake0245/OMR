@@ -456,7 +456,9 @@ object MeshRouter {
     longwaveJob =
         scope.launch {
           MeshController.state
-              .map { Triple(it.phase, it.address, it.prefixLength) }
+              // the status in plain words (and the node count in it) is shown on the Mesh page too, so a change in
+              // either has to refresh it, not only a new address
+              .map { listOf(it.phase, it.address, it.prefixLength, it.kind, it.nodes) }
               .distinctUntilChanged()
               .collect { handler.post { evaluate() } }
         }
