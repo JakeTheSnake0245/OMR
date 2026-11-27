@@ -53,6 +53,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.navigation.NavHostController
 import androidx.navigation.compose.currentBackStackEntryAsState
+import com.openmanet.halow.KeepAwake
 import com.openmanet.halow.MeshController
 import com.openmanet.halow.MeshStatusText
 import com.tailscale.ipn.R
@@ -186,10 +187,45 @@ fun ToolsView(
         NavRow(stringResource(R.string.tools_mesh_settings), stringResource(R.string.tools_mesh_settings_sub), onMeshSettings)
         NavRow(stringResource(R.string.halow_title), stringResource(R.string.tools_dongle_sub), onHaLow)
         NavRow(stringResource(R.string.halow_nodes_title), stringResource(R.string.halow_nodes_subtitle), onNodeGui)
+        KeepRunningSection()
         Lists.MutedHeader(stringResource(R.string.tools_header_app))
         NavRow(stringResource(R.string.tools_app_settings), stringResource(R.string.tools_app_settings_sub), onSettings)
       }
     }
+  }
+}
+
+/**
+ * Staying connected with the screen off: the CPU wake lock switch and the two battery settings that put an app to sleep
+ * (Android's battery optimisation, and the phone maker's own limit, e.g. Samsung's "Unrestricted").
+ */
+@Composable
+private fun KeepRunningSection() {
+  val context = LocalContext.current
+  val on by KeepAwake.enabled.collectAsState()
+  val held by KeepAwake.held.collectAsState()
+  var exempt by remember { androidx.compose.runtime.mutableStateOf(KeepAwake.isExempt(context)) }
+  LaunchedEffect(Unit) {
+    while (true) {
+      exempt = KeepAwake.isExempt(context)
+      delay(2_000)
+    }
+  }
+  Lists.MutedHeader(stringResource(R.string.tools_header_keep))
+  Setting.Switch(
+      R.string.keep_awake,
+      subtitle = stringResource(if (held) R.string.keep_awake_held else if (on) R.string.keep_awake_on else R.string.keep_awake_off),
+      isOn = on,
+      onToggle = { KeepAwake.setEnabled(context, it) },
+  )
+  NavRow(
+      stringResource(R.string.keep_battery),
+      stringResource(if (exempt) R.string.keep_battery_ok else R.string.keep_battery_no),
+  ) {
+    if (exempt) KeepAwake.openAppSettings(context) else KeepAwake.requestExemption(context)
+  }
+  NavRow(stringResource(R.string.keep_app_settings), stringResource(R.string.keep_app_settings_sub)) {
+    KeepAwake.openAppSettings(context)
   }
 }
 

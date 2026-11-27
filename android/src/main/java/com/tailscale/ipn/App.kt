@@ -189,6 +189,7 @@ class App : UninitializedApp(), libtailscale.AppContext, ViewModelStoreOwner {
     NetworkChangeCallback.monitorDnsChanges(connectivityManager, dns)
     MeshRouter.init(this)
     com.openmanet.halow.HaLow.init(this) // OpenMANET_Route: USB HaLow dongle
+    com.openmanet.halow.KeepAwake.init(this) // stay connected while the screen is off
     initViewModels()
     applicationScope.launch {
       val restrictionsManager =

@@ -58,9 +58,10 @@ tailscale.version
 android/keystore.properties
 *.jks
 
-# Morse Micro radio firmware and BCF files bundled into a local build (android/radio-assets/radio/*.bin).
-# Their licence only allows redistribution "complete, unmodified" with the SLA, so they never go in git.
-android/radio-assets/
+# Morse Micro radio firmware and BCF files bundled into a build (android/radio-assets/radio/*.bin) are fetched from
+# Morse Micro's own repository by android/radio-assets/fetch-firmware.sh rather than kept in git. The licence text
+# (android/radio-assets/legal/) and the script are tracked.
+android/radio-assets/radio/
 *.bin
 
 # HaLow wpa_supplicant cross-build workspace (sources + OpenSSL build)

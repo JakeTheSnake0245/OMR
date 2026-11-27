@@ -61,6 +61,7 @@ fun HaLowView(onBack: () -> Unit, onRadioSettings: () -> Unit, onNodeGui: () -> 
   val ui by HaLow.ui.collectAsState()
   val log by HaLowLog.tail.collectAsState()
   var chooser by remember { mutableStateOf<HaLow.Kind?>(null) }
+  var showLicence by remember { mutableStateOf(false) }
   var importKind by remember { mutableStateOf(HaLow.Kind.FIRMWARE) }
   val importer =
       rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
@@ -129,6 +130,16 @@ fun HaLowView(onBack: () -> Unit, onRadioSettings: () -> Unit, onNodeGui: () -> 
           chooser = HaLow.Kind.BCF
         }
         SubtleText(stringResource(R.string.halow_files_help))
+      }
+
+      item("licence") {
+        Lists.SectionDivider()
+        NavRow(
+            stringResource(R.string.halow_licence),
+            stringResource(R.string.halow_licence_subtitle),
+        ) {
+          showLicence = true
+        }
       }
 
       ui.boot?.takeIf { com.tailscale.ipn.BuildConfig.DEBUG }?.let { b ->
@@ -227,6 +238,35 @@ fun HaLowView(onBack: () -> Unit, onRadioSettings: () -> Unit, onNodeGui: () -> 
         }
       }
     }
+  }
+
+  if (showLicence) {
+    val text =
+        remember {
+          runCatching {
+                // the file is shown as shipped; only its hard line breaks inside a paragraph are joined so it fits a phone
+                context.assets.open("legal/MORSE-MICRO-LICENSE.txt").use {
+                  it.readBytes().decodeToString().replace(Regex("(?<=\\S)\\n(?=\\S)"), " ")
+                }
+              }
+              .getOrDefault(context.getString(R.string.halow_licence_missing))
+        }
+    AlertDialog(
+        onDismissRequest = { showLicence = false },
+        title = { Text(stringResource(R.string.halow_licence)) },
+        text = {
+          LazyColumn {
+            item {
+              SelectionContainer {
+                Text(text, style = MaterialTheme.typography.bodySmall)
+              }
+            }
+          }
+        },
+        confirmButton = {
+          TextButton(onClick = { showLicence = false }) { Text(stringResource(R.string.ok)) }
+        },
+    )
   }
 
   chooser?.let { kind ->

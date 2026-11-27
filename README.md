@@ -37,7 +37,7 @@ Before installing on a new phone, check the download against the SHA-256 in the 
 a6b6ef03e61ff7d06a11386dc685e793a1c5aba6a2f9f926dd5bfe63441c990a
 ```
 
-**Radio firmware (first time only).** The chip vendor's firmware can't be redistributed, so the release APK does not contain it. Get `mm8108b2-flm-rl.bin` (or `mm8108b2-rl.bin`) and the `bcf_*.bin` calibration files from Morse Micro, copy them to the phone, then open **Tools** → **HaLow radio** → **Firmware and board file** and pick each one. The right calibration file is chosen from the dongle's board type. You do this once; the app keeps the files.
+**Radio firmware.** The release APK includes Morse Micro's firmware and board (calibration) files for the MM8108, exactly as they publish them in [MorseMicro/morse-firmware](https://github.com/MorseMicro/morse-firmware), so there is nothing to import. They are Morse Micro's, under their [Binary Distribution License Agreement](android/radio-assets/legal/MORSE-MICRO-LICENSE.txt), which allows redistributing them complete and unmodified, with that licence, for use with hardware that has a Morse Micro HaLow chip. The licence text is in the app too (**Tools** → **HaLow radio** → **Radio firmware licence**). A build made without the files (see *Build* below) asks you to import them from the Morse Micro repository under the same menu.
 
 ## Set up the dongle
 
@@ -95,6 +95,8 @@ On the dashboard tap **Use your own server**, enter the control server's URL onc
 
 Recommended: Android Settings → VPN → OpenRoute → **Always-on VPN**, and battery usage **Unrestricted**, so everything comes back after a phone restart.
 
+**Staying connected with the screen off.** A phone left alone with its screen off for a long time falls asleep, and the mesh can be gone when it wakes. **Tools** → **Staying connected** has the settings for that: **Keep running with the screen off** (on by default) holds the phone's processor awake only while the radio is up, at some cost in battery; **Battery optimisation** asks Android to exempt OpenRoute from sleeping apps; and **App battery settings** opens the app's own page, where Samsung and some other phones have a separate limit (choose *Unrestricted*). For a node that has to stay up for days, turn the first on, allow the second and set the third to Unrestricted.
+
 ## The tabs
 
 With the LongWave dongle as the mesh link, every main screen has a strip on top (mesh status, transmit power, battery) and four tabs below:
@@ -102,7 +104,7 @@ With the LongWave dongle as the mesh link, every main screen has a strip on top 
 - **Status.** A status board with one tile per link: **Halow radio**, **Mesh** (the status above), **Tailnet** (secure / devices online) and **Internet** (which network apps are using, and whether rescue is carrying them). Tap a tile for details. Other devices on the tailnet are listed by name and online state only, and a device's addresses are masked until you tap **Show**.
 - **Network.** Every node the mesh knows, as a **graph**, a **table** (node, hops, link, last heard) or a **map** (nodes that publish their position, north up, with a scale bar). The graph shows where this node sits and who can reach whom: this node is in the middle, the nodes it hears directly are on the inner ring, and a node reached through another sits further out on that node's side, with a line between them. The links between the *other* nodes come from what each node says it hears (every OpenMANET node publishes this already, and the phone adds its own to the packet it already sends), so finding them costs no extra radio traffic. A solid line is a link that was measured or reported; a dashed one is only known to go that way. Link colour is green, amber or red: for this phone's own links from what the radio measures (the rate in use and how often frames get through), for the others from the speed the other node reports. Tap a node to see its address, how it is reached, which nodes it hears, air rate, delivery and last-heard time, and its links are highlighted. The air rate is the radio's speed, not file-transfer speed.
 - **Radio.** This node (name, address, channel, how long the radio has been up), the saved networks as chips, the active network's settings at a glance, and the buttons to edit, add, share, join or leave.
-- **Tools.** The survey, mesh settings, the dongle page, the node web GUI and app settings.
+- **Tools.** The survey, mesh settings, the dongle page, the node web GUI, the stay-connected (battery) settings and app settings.
 
 ## How it works
 
@@ -147,7 +149,7 @@ keyPassword=...
 
 **Keep the keystore safe.** Phones only accept updates signed with the same key; if it is lost, every device has to uninstall and reinstall. Bump `openRouteVersion` in `android/build.gradle.kts` for each release.
 
-The radio's firmware and calibration files come from the chip vendor and are not in this repository. A build without them works (import the files in the app, see *Install*). To bundle them into your own build, put them in `android/radio-assets/radio/` before building. The mesh program for each phone CPU is built with `android/native/wpas/build.sh` (`ABI=arm64-v8a`, the default, or `ABI=armeabi-v7a`).
+The radio's firmware and calibration files are Morse Micro's and are not kept in this repository. To bundle them into your build, run `android/radio-assets/fetch-firmware.sh` before building: it downloads them unmodified from Morse Micro's repository and checks each against a SHA-256. A build without them works too (import the files in the app, from the same repository). The mesh program for each phone CPU is built with `android/native/wpas/build.sh` (`ABI=arm64-v8a`, the default, or `ABI=armeabi-v7a`).
 
 ## Field test checklist
 
