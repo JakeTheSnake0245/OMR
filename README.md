@@ -80,7 +80,7 @@ More about the dongle, its calibration file and its power limits: [docs/dongle.m
 Mesh → **Mesh link** → choose one:
 
 - **Ethernet**: a USB-C Ethernet adapter to the node. Routing starts when the cable is connected.
-- **Wi-Fi network**: a Wi-Fi network you joined in Android settings (for static-IP radios).
+- **Wi-Fi network**: a Wi-Fi network you joined in Android settings (for static-IP radios). In **Link** (or Mesh settings) tap **Use current Wi-Fi** to fill in its name (Android asks for location permission once, because that is how it hides Wi-Fi names), then **Save**. If Android still hides the name, the button lists the networks in range to pick from.
 - **Radio hotspot**: the app joins the node's DHCP hotspot itself as a local-only network (Android 10 or newer).
 
 In these modes the subnet of the link (for example `10.41.0.0/16`) is routed to the radio, and the node's own web interface is reachable from **Node web GUI**.
@@ -99,7 +99,11 @@ Recommended: Android Settings → VPN → OpenRoute → **Always-on VPN**, and b
 
 ## The tabs
 
-With the LongWave dongle as the mesh link, every main screen has a strip on top (mesh status, transmit power, battery) and four tabs below:
+With any mesh link (the LongWave dongle, or Wi-Fi, Ethernet or a radio hotspot to a Heltec HD01 or Raspberry Pi node), every main screen has a strip on top (mesh status, battery, and the transmit power with the dongle) and four tabs below. With a Wi-Fi or Ethernet link the third tab is **Link** (the link settings) instead of **Radio**, and the survey and dongle page are left out of Tools, because they belong to the dongle.
+
+**Over Wi-Fi or Ethernet to an HD01 or Pi.** The phone is a client of that node, so it has no radio of its own to measure. It reads the same node records the LongWave phone reads (listen and ask only, nothing is published, no extra traffic on the mesh), checks once every 15 seconds with one small ping per node that each node answers, and shows the Network tab from that: every node's name, address and position, whether it answers, and the node the phone is attached to (the link's gateway) at the centre of the graph. The links between the other nodes are drawn dashed, because from a client the phone cannot see which radios hear which. The status strip counts the nodes that answer. The wake lock below applies to these links too.
+
+The tabs:
 
 - **Status.** A status board with one tile per link: **Halow radio**, **Mesh** (the status above), **Tailnet** (secure / devices online) and **Internet** (which network apps are using, and whether rescue is carrying them). Tap a tile for details. Other devices on the tailnet are listed by name and online state only, and a device's addresses are masked until you tap **Show**.
 - **Network.** Every node the mesh knows, as a **graph**, a **table** (node, hops, link, last heard) or a **map** (nodes that publish their position, north up, with a scale bar). The graph shows where this node sits and who can reach whom: this node is in the middle, the nodes it hears directly are on the inner ring, and a node reached through another sits further out on that node's side, with a line between them. The links between the *other* nodes come from what each node says it hears (every OpenMANET node publishes this already, and the phone adds its own to the packet it already sends), so finding them costs no extra radio traffic. A solid line is a link that was measured or reported; a dashed one is only known to go that way. Link colour is green, amber or red: for this phone's own links from what the radio measures (the rate in use and how often frames get through), for the others from the speed the other node reports. Tap a node to see its address, how it is reached, which nodes it hears, air rate, delivery and last-heard time, and its links are highlighted. The air rate is the radio's speed, not file-transfer speed.

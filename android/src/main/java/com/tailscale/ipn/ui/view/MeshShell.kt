@@ -55,6 +55,7 @@ import androidx.navigation.NavHostController
 import androidx.navigation.compose.currentBackStackEntryAsState
 import com.openmanet.halow.KeepAwake
 import com.openmanet.halow.MeshController
+import com.openmanet.halow.MeshNow
 import com.openmanet.halow.MeshStatusText
 import com.tailscale.ipn.R
 import com.tailscale.ipn.mesh.MeshRouter
@@ -80,13 +81,14 @@ fun MeshShell(navController: NavHostController, content: @Composable () -> Unit)
   val route = entry?.destination?.route
   val tab = MeshTab.entries.firstOrNull { it.route == route }
   val link by MeshRouter.status.collectAsState()
-  val show = tab != null && link.linkMode == MeshRouter.LinkMode.LONGWAVE
-
-  if (!show) {
+  // the four tabs and the strip are the app's frame for every way of being on the mesh: the LongWave dongle, or a Wi-Fi or
+  // Ethernet link to an OpenMANET node (Heltec HD01, Raspberry Pi)
+  val longwave = link.linkMode == MeshRouter.LinkMode.LONGWAVE
+  if (tab == null) {
     content()
     return
   }
-  val mesh by MeshController.state.collectAsState()
+  val mesh by MeshNow.state.collectAsState()
   Column(Modifier.fillMaxSize()) {
     MeshStatusStrip(mesh)
     // the strip took the status bar and the bar takes the navigation bar: the screens inside must not pad for them again
@@ -109,7 +111,13 @@ fun MeshShell(navController: NavHostController, content: @Composable () -> Unit)
                   }
             },
             icon = { Icon(t.icon, contentDescription = null, modifier = Modifier.size(22.dp)) },
-            label = { Text(stringResource(t.label), maxLines = 1) },
+            // the Radio tab is the dongle's; with a Wi-Fi or Ethernet link the same place holds the link settings
+            label = {
+              Text(
+                  stringResource(if (t == MeshTab.RADIO && !longwave) R.string.tab_link else t.label),
+                  maxLines = 1,
+              )
+            },
         )
       }
     }
@@ -179,13 +187,15 @@ fun ToolsView(
     onHaLow: () -> Unit,
     onSettings: () -> Unit,
 ) {
+  // the survey and the dongle page are the LongWave radio's; a Wi-Fi or Ethernet link has neither
+  val longwave = MeshRouter.status.collectAsState().value.linkMode == MeshRouter.LinkMode.LONGWAVE
   Scaffold(topBar = { Header(R.string.tab_tools) }) { inner ->
     LazyColumn(modifier = Modifier.padding(inner)) {
       item("tools") {
         Lists.MutedHeader(stringResource(R.string.tools_header_mesh))
-        NavRow(stringResource(R.string.tools_survey), stringResource(R.string.tools_survey_sub), onSurvey)
+        if (longwave) NavRow(stringResource(R.string.tools_survey), stringResource(R.string.tools_survey_sub), onSurvey)
         NavRow(stringResource(R.string.tools_mesh_settings), stringResource(R.string.tools_mesh_settings_sub), onMeshSettings)
-        NavRow(stringResource(R.string.halow_title), stringResource(R.string.tools_dongle_sub), onHaLow)
+        if (longwave) NavRow(stringResource(R.string.halow_title), stringResource(R.string.tools_dongle_sub), onHaLow)
         NavRow(stringResource(R.string.halow_nodes_title), stringResource(R.string.halow_nodes_subtitle), onNodeGui)
         KeepRunningSection()
         Lists.MutedHeader(stringResource(R.string.tools_header_app))

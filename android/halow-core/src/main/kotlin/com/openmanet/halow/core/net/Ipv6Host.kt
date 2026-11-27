@@ -18,7 +18,7 @@ class Ipv6Host(
     private val transmit: (ByteArray) -> Boolean,
     private val nowMs: () -> Long = System::currentTimeMillis,
     private val log: (String) -> Unit = {},
-) {
+) : UdpTransport {
     init { require(mac.size == 6) { "a MAC is six bytes" } }
 
     /** A UDP datagram for one of our listened ports; [srcMac] is the Ethernet source it came from. */
@@ -74,7 +74,7 @@ class Ipv6Host(
         "ip6[${text(linkLocal)} " + counters.entries.sortedBy { it.key }.joinToString(" ") { "${it.key}=${it.value.get()}" } + "]"
 
     @Synchronized
-    fun listen(port: Int, handler: UdpHandler) { listeners[port] = handler }
+    override fun listen(port: Int, handler: UdpHandler) { listeners[port] = handler }
 
     /** The MAC a neighbour was last heard at, or derived from its link-local address when that is an EUI-64 one. */
     @Synchronized
@@ -203,7 +203,7 @@ class Ipv6Host(
 
     /** Sends [payload] as UDP to [dst] (a link-local unicast address, or ff02::1). False if the neighbour is not known yet. */
     @Synchronized
-    fun sendUdp(dst: ByteArray, dstPort: Int, srcPort: Int, payload: ByteArray): Boolean {
+    override fun sendUdp(dst: ByteArray, dstPort: Int, srcPort: Int, payload: ByteArray): Boolean {
         val ethDst = if (isMulticast(dst)) multicastMac(dst) else lookup(dst) ?: run { sendNeighbourSolicitation(dst); return false }
         val udp = ByteArray(8 + payload.size)
         Inet.put16(udp, 0, srcPort); Inet.put16(udp, 2, dstPort); Inet.put16(udp, 4, udp.size)

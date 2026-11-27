@@ -7,6 +7,7 @@ import android.content.Intent
 import android.net.Uri
 import android.os.PowerManager
 import android.provider.Settings
+import com.tailscale.ipn.mesh.MeshRouter
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -54,7 +55,12 @@ object KeepAwake {
     val app = context.applicationContext
     _enabled.value = runCatching { prefs(app).getBoolean(KEY, true) }.getOrDefault(true)
     scope.launch {
-      combine(_enabled, HaLow.ui.map { it.phase == HaLow.Phase.RUNNING }.distinctUntilChanged()) { on, up -> on && up }
+      combine(
+              _enabled,
+              HaLow.ui.map { it.phase == HaLow.Phase.RUNNING }.distinctUntilChanged(),
+              // a Wi-Fi or Ethernet link to an OpenMANET node needs the phone awake just the same
+              MeshRouter.status.map { it.linkUp && it.linkMode != MeshRouter.LinkMode.LONGWAVE }.distinctUntilChanged(),
+          ) { on, radioUp, linkUp -> on && (radioUp || linkUp) }
           .distinctUntilChanged()
           .collect { want -> apply(app, want) }
     }

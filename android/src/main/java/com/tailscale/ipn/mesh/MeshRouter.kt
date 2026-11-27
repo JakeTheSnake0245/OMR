@@ -738,6 +738,7 @@ object MeshRouter {
     meshNetwork = null
     meshLinkProps = null
     meshValidated = false
+    com.openmanet.halow.ClientMesh.sync(null, null)
   }
 
   private fun directCallback() =
@@ -909,6 +910,8 @@ object MeshRouter {
     val lp = meshLinkProps
     val enabled = prefs.getBoolean(KEY_ENABLED, true)
     val v4 = lp?.linkAddresses?.firstOrNull { it.address is Inet4Address }
+    // the Network screens for a Wi-Fi or Ethernet link read the nodes' records over it while it is up
+    com.openmanet.halow.ClientMesh.sync(if (enabled) mesh else null, lp)
 
     // The mesh ranges bound what may be routed: in auto mode, the link's own subnet is routed only
     // where it falls inside them, so a radio (or a network mistaken for one) can't claim other

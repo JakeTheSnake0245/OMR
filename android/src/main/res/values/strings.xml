@@ -691,6 +691,7 @@
     <string name="tab_status">Status</string>
     <string name="tab_network">Network</string>
     <string name="tab_radio">Radio</string>
+    <string name="tab_link">Link</string>
     <string name="tab_tools">Tools</string>
     <string name="tools_header_mesh">Mesh</string>
     <string name="tools_header_keep">Staying connected</string>

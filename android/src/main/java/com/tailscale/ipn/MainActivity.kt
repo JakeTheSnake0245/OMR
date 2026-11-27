@@ -519,10 +519,21 @@ class MainActivity : ComponentActivity() {
                 )
               }
               composable("radio") {
-                RadioTabView(
-                    onEdit = { navController.navigate("halowRadio") },
-                    onAdd = { navController.navigate("setup") },
-                )
+                // the dongle's networks with LongWave; with a Wi-Fi or Ethernet link to an OpenMANET node, the link settings
+                val link by com.tailscale.ipn.mesh.MeshRouter.status.collectAsState()
+                if (link.linkMode == com.tailscale.ipn.mesh.MeshRouter.LinkMode.LONGWAVE) {
+                  RadioTabView(
+                      onEdit = { navController.navigate("halowRadio") },
+                      onAdd = { navController.navigate("setup") },
+                  )
+                } else {
+                  MeshView(
+                      onBack = null,
+                      onNodeGui = { navController.navigate("halowNodes") },
+                      onHaLow = { navController.navigate("halow") },
+                      onHaLowRadio = { navController.navigate("halowRadio") },
+                  )
+                }
               }
               composable("survey") { SurveyView(onBack = { navController.popBackStack() }) }
               composable("setup") {

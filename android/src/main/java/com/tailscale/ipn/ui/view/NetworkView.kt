@@ -66,7 +66,7 @@ import com.tailscale.ipn.ui.util.Lists
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun NetworkView(onOpenNode: () -> Unit) {
-  val mesh by MeshController.state.collectAsState()
+  val mesh by com.openmanet.halow.MeshNow.state.collectAsState()
   var view by rememberSaveable { mutableIntStateOf(0) }
   var selected by rememberSaveable { mutableStateOf<String?>(null) }
   val nodes = mesh.topology

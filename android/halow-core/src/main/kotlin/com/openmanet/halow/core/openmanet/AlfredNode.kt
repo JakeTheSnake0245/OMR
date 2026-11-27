@@ -2,6 +2,7 @@
 package com.openmanet.halow.core.openmanet
 
 import com.openmanet.halow.core.net.Ipv6Host
+import com.openmanet.halow.core.net.UdpTransport
 
 /**
  * A phone's side of OpenMANET's alfred: it takes part in the mesh's data sharing the way alfred's "secondary" mode does, which
@@ -19,7 +20,7 @@ import com.openmanet.halow.core.net.Ipv6Host
  * [peers] and [gateways], and [peerNodes] in the form [NodeAddressing] wants. Drive it with [tick] about once a second.
  */
 class AlfredNode(
-    private val ipv6: Ipv6Host,
+    private val ipv6: UdpTransport,
     private val mac: ByteArray,
     private val nowMs: () -> Long = System::currentTimeMillis,
     private val log: (String) -> Unit = {},

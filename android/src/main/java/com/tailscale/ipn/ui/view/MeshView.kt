@@ -101,7 +101,7 @@ private fun StatusDot(color: Color) {
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun MeshView(
-    onBack: () -> Unit,
+    onBack: (() -> Unit)?,
     onNodeGui: () -> Unit = {},
     onHaLow: () -> Unit = {},
     onHaLowRadio: () -> Unit = {},
@@ -304,8 +304,11 @@ fun MeshView(
             ButtonRow {
               OutlinedButton(
                   onClick = {
+                    // The connected network's name when Android shows it; otherwise the list of networks in range, so
+                    // the button always does something (some phones hide the name even with location allowed).
                     currentSsid(context)?.let { wifiSsid = it }
-                        ?: locationPermission.launch(Manifest.permission.ACCESS_FINE_LOCATION)
+                        ?: if (hasLocationPermission(context)) wifiChoices = scanWifi(context)
+                        else locationPermission.launch(Manifest.permission.ACCESS_FINE_LOCATION)
                   }
               ) {
                 Text(stringResource(R.string.mesh_use_current_wifi))
@@ -689,9 +692,14 @@ fun MeshView(
                     modifier =
                         Modifier.fillMaxWidth()
                             .clickable {
-                              hotspotSsid = w.ssid
-                              hotspotSec = w.security
-                              if (w.security == "open") hotspotPass = ""
+                              // the list serves both modes: it fills in the field of the mode that opened it
+                              if (linkMode == LinkMode.WIFI) {
+                                wifiSsid = w.ssid
+                              } else {
+                                hotspotSsid = w.ssid
+                                hotspotSec = w.security
+                                if (w.security == "open") hotspotPass = ""
+                              }
                               wifiChoices = null
                             }
                             .padding(vertical = 10.dp),
