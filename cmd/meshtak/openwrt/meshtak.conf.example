@@ -1,0 +1,18 @@
+# /etc/meshtak.conf: settings for the meshtak service. Every line is optional; a missing file means these defaults.
+# After changing it:  /etc/init.d/meshtak restart
+
+# The mesh's network interface. meshtak listens on this interface's IPv4 address and lets its subnet connect, so the same
+# service works on any mesh without writing an address in. On an OpenMANET node (HT-HD01, Raspberry Pi image) it is
+# br-ahwlan. Check yours with:  ip -4 addr show br-ahwlan
+IFACE=br-ahwlan
+
+# The port ATAK connects to. OpenMANET itself uses 8080, 8081 and 8087; keep this one different.
+PORT=8088
+
+# To listen on one fixed address and port instead of finding it from IFACE (this wins over IFACE and PORT), for example
+# a node with two networks where you want only one of them served:
+#LISTEN=10.41.0.1:8088
+
+# Networks allowed to connect, comma separated. With IFACE the default is that interface's own subnet. Add the others
+# you want, for example another mesh subnet or the tailnet (100.64.0.0/10):
+#ALLOW=10.41.0.0/16,100.64.0.0/10

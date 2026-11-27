@@ -1,0 +1,90 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="560" viewBox="0 0 1200 560" role="img" aria-label="Three ways onto the mesh: a LongWave USB dongle, a Heltec HD01 over Wi-Fi or Ethernet, a Raspberry Pi over Wi-Fi or Ethernet">
+  <rect width="1200" height="560" rx="20" fill="#121413"/>
+  <g font-family="Inter, -apple-system, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif">
+    <!-- panels -->
+    <g>
+      <rect x="24" y="24" width="372" height="512" rx="16" fill="#242826" stroke="#2e7938" stroke-opacity="0.6"/>
+      <rect x="414" y="24" width="372" height="512" rx="16" fill="#242826" stroke="#2e7938" stroke-opacity="0.6"/>
+      <rect x="804" y="24" width="372" height="512" rx="16" fill="#242826" stroke="#2e7938" stroke-opacity="0.6"/>
+    </g>
+    <!-- headings -->
+    <g fill="#e6e6e3" font-size="26" font-weight="700">
+      <text x="52" y="72">LongWave dongle</text>
+      <text x="442" y="72">Heltec HT-HD01</text>
+      <text x="832" y="72">Raspberry Pi node</text>
+    </g>
+    <g fill="#3fb950" font-size="17">
+      <text x="52" y="100">Phone is a mesh node</text>
+      <text x="442" y="100">Phone is a client of the node</text>
+      <text x="832" y="100">Phone is a client of the node</text>
+    </g>
+
+    <!-- panel 1: phone + dongle + mesh -->
+    <g transform="translate(52,160) scale(0.82)">
+      <rect x="0" y="40" width="96" height="170" rx="14" fill="#121413" stroke="#8b949e" stroke-width="2"/>
+      <rect x="10" y="56" width="76" height="128" rx="6" fill="#182b1b"/>
+      <circle cx="48" cy="198" r="4" fill="#8b949e"/>
+      <rect x="96" y="108" width="34" height="34" rx="6" fill="#3b7d53"/>
+      <rect x="130" y="114" width="22" height="22" rx="4" fill="#4a4458"/>
+      <path d="M170 125 q18 -22 36 0 M178 125 q10 -12 20 0" stroke="#3fb950" stroke-width="3" fill="none" stroke-linecap="round"/>
+      <g stroke="#3b7d53" stroke-width="3" stroke-linecap="round">
+        <line x1="238" y1="95" x2="290" y2="140"/><line x1="290" y1="140" x2="238" y2="185"/><line x1="290" y1="140" x2="330" y2="100"/>
+      </g>
+      <g fill="#3fb950"><circle cx="238" cy="95" r="12"/><circle cx="290" cy="140" r="14"/><circle cx="238" cy="185" r="12"/><circle cx="330" cy="100" r="12"/></g>
+    </g>
+    <g fill="#8b949e" font-size="17">
+      <text x="52" y="395">USB (OTG) dongle with the Morse Micro</text>
+      <text x="52" y="418">MM8108 chip. The app runs the whole</text>
+      <text x="52" y="441">mesh stack: 802.11s, batman-adv,</text>
+      <text x="52" y="464">OpenMANET data sharing.</text>
+    </g>
+    <g fill="#e6e6e3" font-size="17"><text x="52" y="506">Link mode: LongWave</text></g>
+
+    <!-- panel 2: phone + wifi/ethernet + HD01 -->
+    <g transform="translate(442,160) scale(0.82)">
+      <rect x="0" y="40" width="96" height="170" rx="14" fill="#121413" stroke="#8b949e" stroke-width="2"/>
+      <rect x="10" y="56" width="76" height="128" rx="6" fill="#182b1b"/>
+      <circle cx="48" cy="198" r="4" fill="#8b949e"/>
+      <path d="M118 120 q22 -26 44 0 M127 124 q13 -15 26 0" stroke="#3fb950" stroke-width="3" fill="none" stroke-linecap="round"/>
+      <circle cx="140" cy="134" r="3" fill="#3fb950"/>
+      <rect x="182" y="96" width="120" height="72" rx="10" fill="#3b7d53"/>
+      <line x1="200" y1="96" x2="200" y2="70" stroke="#8b949e" stroke-width="4" stroke-linecap="round"/>
+      <line x1="284" y1="96" x2="284" y2="70" stroke="#8b949e" stroke-width="4" stroke-linecap="round"/>
+      <circle cx="205" cy="152" r="4" fill="#3fb950"/><circle cx="220" cy="152" r="4" fill="#d29922"/>
+      <path d="M302 132 h22" stroke="#3b7d53" stroke-width="3"/>
+      <g stroke="#3b7d53" stroke-width="3" stroke-linecap="round"><line x1="338" y1="105" x2="330" y2="165"/><line x1="338" y1="105" x2="360" y2="160"/></g>
+      <g fill="#3fb950"><circle cx="338" cy="105" r="12"/><circle cx="330" cy="165" r="11"/><circle cx="360" cy="160" r="11"/></g>
+      <text x="75" y="232" text-anchor="middle" font-size="14" fill="#8b949e">Wi-Fi or Ethernet</text>
+    </g>
+    <g fill="#8b949e" font-size="17">
+      <text x="442" y="395">The HD01 does the HaLow radio. The phone</text>
+      <text x="442" y="418">joins it over its Wi-Fi, or over USB-C</text>
+      <text x="442" y="441">Ethernet, and shows the mesh the HD01</text>
+      <text x="442" y="464">is part of.</text>
+    </g>
+    <g fill="#e6e6e3" font-size="17"><text x="442" y="506">Link mode: Wi-Fi network or Ethernet</text></g>
+
+    <!-- panel 3: phone + wifi/ethernet + Pi -->
+    <g transform="translate(832,160) scale(0.82)">
+      <rect x="0" y="40" width="96" height="170" rx="14" fill="#121413" stroke="#8b949e" stroke-width="2"/>
+      <rect x="10" y="56" width="76" height="128" rx="6" fill="#182b1b"/>
+      <circle cx="48" cy="198" r="4" fill="#8b949e"/>
+      <path d="M118 120 q22 -26 44 0 M127 124 q13 -15 26 0" stroke="#3fb950" stroke-width="3" fill="none" stroke-linecap="round"/>
+      <circle cx="140" cy="134" r="3" fill="#3fb950"/>
+      <rect x="182" y="102" width="112" height="76" rx="8" fill="#3b7d53"/>
+      <rect x="192" y="112" width="30" height="20" rx="3" fill="#121413"/><rect x="228" y="112" width="30" height="20" rx="3" fill="#121413"/>
+      <rect x="192" y="140" width="94" height="28" rx="3" fill="#182b1b"/>
+      <path d="M294 140 h30" stroke="#3b7d53" stroke-width="3"/>
+      <g stroke="#3b7d53" stroke-width="3" stroke-linecap="round"><line x1="338" y1="105" x2="330" y2="165"/><line x1="338" y1="105" x2="360" y2="160"/></g>
+      <g fill="#3fb950"><circle cx="338" cy="105" r="12"/><circle cx="330" cy="165" r="11"/><circle cx="360" cy="160" r="11"/></g>
+      <text x="75" y="232" text-anchor="middle" font-size="14" fill="#8b949e">Wi-Fi or Ethernet</text>
+    </g>
+    <g fill="#8b949e" font-size="17">
+      <text x="832" y="395">An OpenMANET image on a Raspberry Pi</text>
+      <text x="832" y="418">with a HaLow radio works the same way:</text>
+      <text x="832" y="441">the phone is a client of the Pi and sees</text>
+      <text x="832" y="464">the whole mesh through it.</text>
+    </g>
+    <g fill="#e6e6e3" font-size="17"><text x="832" y="506">Link mode: Wi-Fi network or Ethernet</text></g>
+  </g>
+</svg>

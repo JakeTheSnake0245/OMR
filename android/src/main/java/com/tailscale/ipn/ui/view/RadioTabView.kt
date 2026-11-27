@@ -68,7 +68,6 @@ fun RadioTabView(onEdit: () -> Unit, onAdd: () -> Unit = onEdit) {
               fontFamily = FontFamily.Monospace,
               color = MaterialTheme.colorScheme.onSurfaceVariant,
           )
-          Text(status.headline, style = MaterialTheme.typography.bodyMedium)
           radio.stats?.upSeconds?.takeIf { it > 0 }?.let {
             Text(
                 stringResource(R.string.radio_up, upText(it)),

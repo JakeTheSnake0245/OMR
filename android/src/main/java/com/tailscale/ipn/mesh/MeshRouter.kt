@@ -1025,7 +1025,7 @@ object MeshRouter {
   private fun internetDescription(rescueActive: Boolean): String {
     if (rescueActive) return "Cellular (rescue)"
     val def = underlyingDefault ?: return "none"
-    if (def == meshNetwork) return if (meshValidated) "Mesh gateway" else "none (radio took over)"
+    if (def == meshNetwork) return if (meshValidated) "Mesh gateway" else "none (the mesh link has no internet)"
     val caps = cm.getNetworkCapabilities(def) ?: return "unknown"
     val kind =
         when {

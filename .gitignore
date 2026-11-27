@@ -66,3 +66,6 @@ android/radio-assets/radio/
 
 # HaLow wpa_supplicant cross-build workspace (sources + OpenSSL build)
 android/native/wpas/.build
+
+# meshtak builds (cmd/meshtak/build.sh)
+cmd/meshtak/dist/

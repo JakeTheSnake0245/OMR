@@ -1,0 +1,32 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="280" viewBox="0 0 1200 280" role="img" aria-label="OpenRoute: Android phones as OpenMANET mesh nodes">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#121413"/>
+      <stop offset="1" stop-color="#182b1b"/>
+    </linearGradient>
+  </defs>
+  <rect width="1200" height="280" rx="20" fill="url(#bg)"/>
+  <rect x="0.5" y="0.5" width="1199" height="279" rx="19.5" fill="none" stroke="#2e7938" stroke-opacity="0.55"/>
+  <g font-family="Inter, -apple-system, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif">
+    <text x="64" y="128" font-size="72" font-weight="700" fill="#e6e6e3" letter-spacing="-1">OpenRoute</text>
+    <text x="66" y="176" font-size="27" fill="#3fb950">Android phones as OpenMANET mesh nodes</text>
+    <text x="66" y="216" font-size="19" fill="#8b949e">LongWave USB dongles  ·  Heltec HT-HD01  ·  Raspberry Pi  ·  no internet needed</text>
+  </g>
+  <!-- the mesh -->
+  <g stroke="#3b7d53" stroke-width="3" stroke-linecap="round" fill="none" opacity="0.95">
+    <line x1="880" y1="70" x2="985" y2="130"/>
+    <line x1="985" y1="130" x2="1090" y2="75"/>
+    <line x1="985" y1="130" x2="930" y2="215"/>
+    <line x1="985" y1="130" x2="1075" y2="205"/>
+    <line x1="930" y1="215" x2="1075" y2="205"/>
+    <line x1="880" y1="70" x2="1090" y2="75" stroke-dasharray="7 9" opacity="0.6"/>
+  </g>
+  <g>
+    <circle cx="880" cy="70" r="15" fill="#3fb950"/>
+    <circle cx="1090" cy="75" r="15" fill="#3fb950"/>
+    <circle cx="985" cy="130" r="19" fill="#3fb950"/>
+    <circle cx="1075" cy="205" r="15" fill="#3fb950"/>
+    <circle cx="930" cy="215" r="26" fill="#3b7d53"/>
+    <text x="930" y="221" text-anchor="middle" font-family="Inter, -apple-system, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="15" fill="#ffffff">you</text>
+  </g>
+</svg>

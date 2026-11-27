@@ -1,18 +1,32 @@
 #!/bin/sh /etc/rc.common
-# meshtak: a small TAK relay for the mesh, beside openmanetd on a port of its own (8088).
+# meshtak: a small TAK relay for the mesh, beside openmanetd on a port of its own.
 # Restarted by procd if it dies; started late so the mesh bridge has its address.
+#
+# Settings are read from /etc/meshtak.conf (see meshtak.conf.example); with no file it listens on the address of the
+# mesh bridge (br-ahwlan on an OpenMANET node) on port 8088 and lets that subnet connect.
 
 START=99
 STOP=10
 USE_PROCD=1
 
 PROG=/usr/bin/meshtak
-LISTEN=10.41.0.1:8088
-ALLOW=10.41.0.0/16
+CONF=/etc/meshtak.conf
 
 start_service() {
+	IFACE=br-ahwlan
+	PORT=8088
+	LISTEN=
+	ALLOW=
+	[ -f "$CONF" ] && . "$CONF"
+
 	procd_open_instance
-	procd_set_param command "$PROG" -listen "$LISTEN" -allow "$ALLOW" -q
+	if [ -n "$LISTEN" ]; then
+		set -- -listen "$LISTEN"
+	else
+		set -- -iface "$IFACE" -port "$PORT"
+	fi
+	[ -n "$ALLOW" ] && set -- "$@" -allow "$ALLOW"
+	procd_set_param command "$PROG" "$@" -q
 	# restart after 5 s when it exits, give up after 5 failures in an hour (for example if the address is not up yet)
 	procd_set_param respawn 3600 5 5
 	procd_set_param stdout 1

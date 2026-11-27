@@ -660,7 +660,6 @@
         <item quantity="one">%1$d node reachable, %2$d lost</item>
         <item quantity="other">%1$d nodes reachable, %2$d lost</item>
     </plurals>
-    <string name="net_hint">Lines are links: this phone measures its own; the others are what each node says it hears. Tap a node for its details, its speeds and what it reaches. Air rate is the radio speed in use, not file-transfer speed. Dashed lines are only known to go that way; ★ is the gateway.</string>
     <string name="net_d_hears">Hears</string>
     <string name="net_d_hears_none">nothing it reports</string>
     <string name="net_d_via">through %1$s</string>
@@ -696,14 +695,14 @@
     <string name="tools_header_mesh">Mesh</string>
     <string name="tools_header_keep">Staying connected</string>
     <string name="keep_awake">Keep running with the screen off</string>
-    <string name="keep_awake_held">On. The phone stays awake for the mesh while the radio is up, so the link survives a long sleep. Uses battery.</string>
-    <string name="keep_awake_on">On. It takes effect when the radio is up.</string>
-    <string name="keep_awake_off">Off. A phone left alone with its screen off can fall asleep and drop the mesh. Saves battery.</string>
+    <string name="keep_awake_held">Holding the phone awake for the mesh. Uses battery.</string>
+    <string name="keep_awake_on">On. Holds the phone awake while the mesh link is up.</string>
+    <string name="keep_awake_off">Off. A phone left alone with its screen off can sleep and drop the mesh.</string>
     <string name="keep_battery">Battery optimisation</string>
-    <string name="keep_battery_ok">Not limited. Android will not put OpenRoute to sleep.</string>
-    <string name="keep_battery_no">Android may put OpenRoute to sleep. Tap to allow it to run in the background.</string>
+    <string name="keep_battery_ok">Not limited.</string>
+    <string name="keep_battery_no">Android may put OpenRoute to sleep. Tap to allow it.</string>
     <string name="keep_app_settings">App battery settings</string>
-    <string name="keep_app_settings_sub">Samsung and some other phones have their own limit. Open Battery here and choose Unrestricted.</string>
+    <string name="keep_app_settings_sub">On Samsung, open Battery and choose Unrestricted.</string>
     <string name="tools_header_app">App</string>
     <string name="tools_mesh_settings">Mesh settings</string>
     <string name="tools_mesh_settings_sub">Link, routing, multicast groups, uplink and offline map</string>

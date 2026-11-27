@@ -76,15 +76,13 @@ fun NetworkView(onOpenNode: () -> Unit) {
   Scaffold(topBar = { Header(R.string.tab_network) }) { inner ->
     LazyColumn(modifier = Modifier.padding(inner), contentPadding = androidx.compose.foundation.layout.PaddingValues(bottom = 16.dp)) {
       item("summary") {
+        // the strip above already counts the nodes that answer: only say something here when there is none, or some are gone
         val reachable = nodes.count { it.health != LinkHealth.LOST }
         val lost = nodes.size - reachable
-        SubtleText(
-            when {
-              nodes.isEmpty() -> stringResource(R.string.net_none)
-              lost == 0 -> pluralStringResource(R.plurals.net_summary, reachable, reachable)
-              else -> pluralStringResource(R.plurals.net_summary_lost, reachable, reachable, lost)
-            }
-        )
+        when {
+          nodes.isEmpty() -> SubtleText(stringResource(R.string.net_none))
+          lost > 0 -> SubtleText(pluralStringResource(R.plurals.net_summary_lost, reachable, reachable, lost))
+        }
       }
       item("views") {
         SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp)) {
@@ -109,7 +107,6 @@ fun NetworkView(onOpenNode: () -> Unit) {
         else -> item("map") { MapPane(nodes, mesh.links) }
       }
       if (picked != null && view != 2) item("detail") { NodeDetail(picked, nodes, mesh.links, onOpenNode) }
-      item("hint") { if (nodes.isNotEmpty()) SubtleText(stringResource(R.string.net_hint)) }
     }
   }
 }
@@ -139,7 +136,7 @@ private fun GraphPane(mesh: MeshController.State, nodes: List<MeshNode>, selecte
 
   Box(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp).background(ground, RoundedCornerShape(12.dp))) {
     Canvas(
-        Modifier.fillMaxWidth().aspectRatio(1f).pointerInput(nodes, pts) {
+        Modifier.fillMaxWidth().aspectRatio(1.25f).pointerInput(nodes, pts) {
           detectTapGestures { tap ->
             val c = Offset(size.width / 2f, size.height / 2f)
             val half = size.width / 2f * 0.78f

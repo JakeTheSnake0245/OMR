@@ -180,7 +180,8 @@ fun MeshView(
         NodeSettings.sharePosition = granted
       }
 
-  Scaffold(topBar = { Header(R.string.mesh_title, onBack = onBack) }) { innerPadding ->
+  // as the Link tab (no back arrow) it carries the tab's name
+  Scaffold(topBar = { Header(if (onBack == null) R.string.tab_link else R.string.mesh_title, onBack = onBack) }) { innerPadding ->
     LazyColumn(modifier = Modifier.padding(innerPadding)) {
       item("status") {
         Lists.MutedHeader(stringResource(R.string.mesh_status_header))
@@ -197,15 +198,7 @@ fun MeshView(
             status.linkDetail,
             if (status.linkUp) statusGreen else statusGrey,
         )
-        StatusRow(
-            stringResource(R.string.mesh_status_internet),
-            status.internet,
-            when {
-              status.rescueActive -> statusAmber
-              status.internet.startsWith("none") -> statusRed
-              else -> statusGreen
-            },
-        )
+        // (which network the apps use for the internet is the Internet tile on the Status tab, not repeated here)
         status.meshHostStatus?.takeIf { com.tailscale.ipn.BuildConfig.DEBUG }?.let {
           StatusRow(
               stringResource(R.string.mesh_status_host),
@@ -364,11 +357,6 @@ fun MeshView(
             }
           }
           LinkMode.LONGWAVE -> {
-            StatusRow(
-                stringResource(R.string.halow_dongle),
-                halow.headline,
-                haLowColor(halow.phase),
-            )
             SubtleText(stringResource(R.string.mesh_longwave_note))
             Setting.Switch(
                 R.string.mesh_autostart,
@@ -404,21 +392,9 @@ fun MeshView(
                   }
                 },
             )
-            ButtonRow {
-              Button(onClick = onHaLow) { Text(stringResource(R.string.halow_title)) }
-              OutlinedButton(onClick = onHaLowRadio) {
-                Text(stringResource(R.string.halow_radio_title))
-              }
-            }
+            // (the dongle page, the networks and the node web GUI are in Tools and on the Radio tab: not repeated here)
           }
         }
-        // HD01s and Pis running OpenMANET are reached over Ethernet / Wi-Fi: open their own web
-        // GUI.
-        NavRow(
-            stringResource(R.string.halow_nodes_title),
-            stringResource(R.string.halow_nodes_subtitle),
-            onNodeGui,
-        )
       }
 
       item("advanced") {

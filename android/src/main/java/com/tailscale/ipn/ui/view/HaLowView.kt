@@ -191,21 +191,7 @@ fun HaLowView(onBack: () -> Unit, onRadioSettings: () -> Unit, onNodeGui: () -> 
         }
       }
 
-      item("nav") {
-        Lists.SectionDivider()
-        Lists.MutedHeader(stringResource(R.string.halow_configure_header))
-        NavRow(
-            stringResource(R.string.halow_radio_title),
-            stringResource(R.string.halow_radio_subtitle),
-            onRadioSettings,
-        )
-        NavRow(
-            stringResource(R.string.halow_nodes_title),
-            stringResource(R.string.halow_nodes_subtitle),
-            onNodeGui,
-        )
-      }
-
+      // (the networks are on the Radio tab and the node web GUI is in Tools: not repeated here)
       item("log") {
         if (!com.tailscale.ipn.BuildConfig.DEBUG) return@item
         Lists.SectionDivider()

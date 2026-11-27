@@ -58,7 +58,8 @@ object MeshStatusText {
       Kind.NO_PEERS -> Text(res.getString(R.string.mesh_tile_no_peers), res.getString(R.string.mesh_tile_no_peers_detail))
       Kind.LINKING -> Text(res.getString(R.string.mesh_tile_linking), res.getString(R.string.mesh_tile_linking_detail))
       Kind.GETTING_ADDRESS -> Text(res.getString(R.string.mesh_tile_linking), "$nodes · ${res.getString(R.string.mesh_tile_getting_address)}")
-      Kind.CONNECTED -> Text(res.getString(R.string.mesh_tile_connected), listOfNotNull(st.address, nodes).joinToString(" · "))
+      // (how many nodes is in the strip on every screen and in the summary above the tiles: not repeated in the tile)
+      Kind.CONNECTED -> Text(res.getString(R.string.mesh_tile_connected), st.address)
       Kind.CONNECTED_OWN_ADDRESS ->
           Text(
               res.getString(R.string.mesh_tile_connected),
